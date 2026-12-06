@@ -7,6 +7,7 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Read};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::event::{OnResize, WindowSize};
@@ -70,9 +71,10 @@ pub struct ImgPty {
 }
 
 impl ImgPty {
-    pub fn new(mut pty: tty::Pty, geo: GeoCell) -> io::Result<ImgPty> {
+    pub fn new(mut pty: tty::Pty, geo: GeoCell, cwd: CwdCell) -> io::Result<ImgPty> {
         let file = pty.reader().try_clone()?;
-        Ok(ImgPty { pty, reader: Scan { file, geo, state: State::Text, held: Vec::new(), out: VecDeque::new() } })
+        let osc7 = Osc7 { cell: cwd, held: Vec::new() };
+        Ok(ImgPty { pty, reader: Scan { file, geo, state: State::Text, held: Vec::new(), out: VecDeque::new(), osc7 } })
     }
 }
 
@@ -129,6 +131,7 @@ pub struct Scan {
     state: State,
     held: Vec<u8>,
     out: VecDeque<u8>,
+    osc7: Osc7,
 }
 
 impl Read for Scan {
@@ -141,6 +144,7 @@ impl Read for Scan {
             }
             let geo = *self.geo.lock().unwrap_or_else(|e| e.into_inner());
             for &b in &raw[..n] {
+                self.osc7.feed(b);
                 self.feed(b, geo);
             }
         }
@@ -194,6 +198,84 @@ impl Scan {
             }
         }
     }
+}
+
+/// The folder the shell last announced with OSC 7 (`ESC ] 7 ; file://host/path`),
+/// and whether that host is this Mac.
+pub type CwdCell = Arc<Mutex<Option<(PathBuf, bool)>>>;
+
+const OSC7: &[u8] = b"\x1b]7;";
+
+/// Watches the bytes for OSC 7 and passes them all on (vte ignores OSC 7).
+struct Osc7 {
+    cell: CwdCell,
+    held: Vec<u8>,
+}
+
+impl Osc7 {
+    fn feed(&mut self, b: u8) {
+        if self.held.len() < OSC7.len() {
+            self.held.push(b);
+            if !OSC7.starts_with(&self.held) {
+                self.held.clear();
+                if b == 0x1b {
+                    self.held.push(b);
+                }
+            }
+            return;
+        }
+        match b {
+            // BEL, or the ESC of ST (ESC \).
+            0x07 | 0x1b => {
+                if let Some(dir) = parse_osc7(&self.held[OSC7.len()..]) {
+                    *self.cell.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+                }
+                self.held.clear();
+                if b == 0x1b {
+                    self.held.push(b);
+                }
+            }
+            _ if self.held.len() < 4096 => self.held.push(b),
+            _ => self.held.clear(),
+        }
+    }
+}
+
+/// `file://host/path` (percent-encoded) to the path and whether host is this Mac.
+fn parse_osc7(url: &[u8]) -> Option<(PathBuf, bool)> {
+    use std::os::unix::ffi::OsStringExt;
+    let rest = url.strip_prefix(b"file://")?;
+    let slash = rest.iter().position(|&c| c == b'/')?;
+    let (host, path) = rest.split_at(slash);
+    let mut out = Vec::with_capacity(path.len());
+    let mut i = 0;
+    while i < path.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        match (path[i], path.get(i + 1).and_then(|&c| hex(c)), path.get(i + 2).and_then(|&c| hex(c))) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    let host = String::from_utf8_lossy(host).to_ascii_lowercase();
+    let me = hostname().to_ascii_lowercase();
+    let bare = |h: &str| h.strip_suffix(".local").unwrap_or(h).to_string();
+    let local = host.is_empty() || host == "localhost" || bare(&host) == bare(&me);
+    Some((PathBuf::from(std::ffi::OsString::from_vec(out)), local))
+}
+
+fn hostname() -> String {
+    let mut buf = [0u8; 256];
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return String::new();
+    }
+    let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..n]).into_owned()
 }
 
 /// `args:base64` to the bytes that leave room for it: blank rows tagged with the image.
@@ -255,7 +337,7 @@ mod tests {
         let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
         drop(b);
         let file = File::from(std::os::fd::OwnedFd::from(a));
-        let mut s = Scan { file, geo: geo_cell(), state: State::Text, held: Vec::new(), out: VecDeque::new() };
+        let mut s = Scan { file, geo: geo_cell(), state: State::Text, held: Vec::new(), out: VecDeque::new(), osc7: Osc7 { cell: CwdCell::default(), held: Vec::new() } };
         let geo = Geo { cw: 8., lh: 16., cols: 80, scale: 1. };
         for &b in input {
             s.feed(b, geo);
@@ -284,6 +366,27 @@ mod tests {
         // Not inline: dropped.
         let input = [START, b"name=eA==:", b64.as_bytes(), b"\x1b\\z"].concat();
         assert_eq!(scan(&input), b"z");
+    }
+
+    fn osc7(input: &[u8]) -> Option<(PathBuf, bool)> {
+        let mut o = Osc7 { cell: CwdCell::default(), held: Vec::new() };
+        for &b in input {
+            o.feed(b);
+        }
+        o.cell.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn osc7_folder() {
+        let me = hostname();
+        let here = |p: &str| Some((PathBuf::from(p), true));
+        assert_eq!(osc7(format!("x\x1b]7;file://{me}/Users/a/my%20dir\x07y").as_bytes()), here("/Users/a/my dir"));
+        assert_eq!(osc7(b"\x1b]7;file:///tmp/%C3%A9t%C3%A9\x1b\\"), here("/tmp/\u{e9}t\u{e9}"));
+        assert_eq!(osc7(b"\x1b]7;file://localhost/a%2/b%zz\x07"), here("/a%2/b%zz"));
+        assert_eq!(osc7(b"\x1b]7;file://some-server.example/home/u\x07"), Some((PathBuf::from("/home/u"), false)));
+        // The latest one wins; other escapes and non-file URLs are ignored.
+        assert_eq!(osc7(b"\x1b]7;file:///a\x07\x1b]0;t\x07\x1b\x1b]7;file:///b\x07"), here("/b"));
+        assert_eq!(osc7(b"\x1b]7;kitty-shell-cwd://h/a\x07\x1b]77;file:///x\x07"), None);
     }
 
     #[test]

@@ -43,7 +43,7 @@ impl Workspace {
         let root = self
             .shells
             .iter()
-            .filter_map(|&tid| crate::terminal::cwd_of(panel.session_by_id(tid)?.pid()))
+            .filter_map(|&tid| panel.session_by_id(tid)?.folder())
             .filter_map(|d| d.ancestors().find(|a| a.join(".git").exists()).map(Path::to_path_buf))
             .find(|r| !crate::too_broad(r));
         let (Some(root), Some(handle)) = (root, window.window_handle().downcast::<Workspace>()) else { return };
