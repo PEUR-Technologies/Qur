@@ -205,7 +205,7 @@ pub struct Session {
     pub label: String,
     /// The label was typed by you (Rename), so it isn't replaced by what's running.
     pub renamed: bool,
-    /// Where it started (resolves relative paths on Cmd-click).
+    /// Where it started (relative paths on Cmd-click when `folder` is unknown).
     pub cwd: PathBuf,
     term: Arc<FairMutex<Term<Listener>>>,
     sender: EventLoopSender,
@@ -217,6 +217,8 @@ pub struct Session {
     in_escape: bool,
     pub first_line: Option<String>,
     title: TitleCell,
+    /// The folder the shell announced (OSC 7); see `folder`.
+    osc7: images::CwdCell,
     /// The selection you made, with the scrollback size at the time. Programs
     /// that redraw (Claude Code's spinner and prompt box) erase lines, which
     /// drops the terminal's selection; it's put back from here.
@@ -236,7 +238,7 @@ pub fn shell() -> String {
     std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into())
 }
 
-type Spawned = (Arc<FairMutex<Term<Listener>>>, EventLoopSender, i32, futures::channel::mpsc::UnboundedReceiver<()>);
+type Spawned = (Arc<FairMutex<Term<Listener>>>, EventLoopSender, i32, futures::channel::mpsc::UnboundedReceiver<()>, images::CwdCell);
 
 /// `[terminal]` and the colors it and its theme file give. Scrollback and the
 /// cursor style apply to terminals opened from then on; the rest at once.
@@ -420,12 +422,13 @@ fn spawn_pty(cwd: &Path, run: Option<&str>, id: usize, title: TitleCell, colors:
     let term = Arc::new(FairMutex::new(Term::new(term_config(), &Dims { cols, lines }, listener.clone())));
     let pty = tty::new(&opts, WindowSize { num_lines: lines as u16, num_cols: cols as u16, cell_width: 8, cell_height: 16 }, id as u64)?;
     let pid = pty.child().id() as i32;
-    let pty = images::ImgPty::new(pty, geo)?;
+    let osc7 = images::CwdCell::default();
+    let pty = images::ImgPty::new(pty, geo, osc7.clone())?;
     let ev = EventLoop::new(term.clone(), listener, pty, false, false)?;
     let sender = ev.channel();
     *reply.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender.clone());
     ev.spawn();
-    Ok((term, sender, pid, rx))
+    Ok((term, sender, pid, rx, osc7))
 }
 
 /// `kept` (a selection and the scrollback size when it was taken) as the
@@ -485,6 +488,15 @@ impl Session {
             kill_session(pid, Duration::from_millis(300));
         } else {
             std::thread::spawn(move || kill_session(pid, Duration::from_secs(2)));
+        }
+    }
+
+    /// The folder the shell is in now: what it last announced (OSC 7) when
+    /// that's a folder on this Mac, else what macOS says of the shell process.
+    pub fn folder(&self) -> Option<PathBuf> {
+        match self.osc7.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            Some((dir, true)) if dir.is_dir() => Some(dir),
+            _ => cwd_of(self.pid),
         }
     }
 
@@ -936,7 +948,7 @@ impl TerminalPanel {
         let bell = BellCell::default();
         let clip = ClipCell::default();
         let geo = images::geo_cell();
-        let (term, sender, pid, mut rx) = match spawn_pty(cwd, run.as_deref(), id, title.clone(), self.colors.clone(), bell.clone(), clip.clone(), geo.clone()) {
+        let (term, sender, pid, mut rx, osc7) = match spawn_pty(cwd, run.as_deref(), id, title.clone(), self.colors.clone(), bell.clone(), clip.clone(), geo.clone()) {
             Ok(x) => x,
             Err(e) => {
                 self.message = Some(format!("terminal failed: {e}"));
@@ -993,6 +1005,7 @@ impl TerminalPanel {
             zoom: 0.,
             bell_at: None,
             geo,
+            osc7,
             _reader: reader,
         });
         self.active = self.sessions.len() - 1;
@@ -1655,7 +1668,7 @@ impl TerminalPanel {
         let ev = match link_at(&text, col).and_then(|tok| classify_link(&tok)) {
             Some(Link::Url(u)) => PanelEvent::OpenUrl(u),
             Some(Link::Path(p, at)) => {
-                let path = if Path::new(&p).is_absolute() { PathBuf::from(&p) } else { s.cwd.join(&p) };
+                let path = if Path::new(&p).is_absolute() { PathBuf::from(&p) } else { s.folder().unwrap_or_else(|| s.cwd.clone()).join(&p) };
                 if !path.is_file() {
                     return false;
                 }
