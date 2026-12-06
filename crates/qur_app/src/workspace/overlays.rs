@@ -715,9 +715,32 @@ impl Workspace {
                         .into_any_element(),
                 )
             }
-            Overlay::Review { input, subject, choices, chosen, .. } => {
+            Overlay::Review { input, subject, choices, chosen, roles, role, .. } => {
                 let roster = &self.roster.agents;
                 let chosen = *chosen;
+                let role = *role;
+                let role_chips: Vec<_> = roles
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (name, _))| {
+                        div()
+                            .id(("review-role", i))
+                            .px(look.z(8.))
+                            .py(look.z(2.))
+                            .rounded(look.z(4.))
+                            .cursor_pointer()
+                            .text_size(look.text(-1.))
+                            .text_color(look.c(if i == role { ui.text } else { ui.text_muted }))
+                            .when(i == role, |d| d.bg(look.c(ui.active_bg)))
+                            .child(name.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(Overlay::Review { role, .. }) = &mut this.overlay {
+                                    *role = i;
+                                    cx.notify();
+                                }
+                            }))
+                    })
+                    .collect();
                 let chips: Vec<_> = choices
                     .iter()
                     .enumerate()
@@ -761,6 +784,7 @@ impl Workspace {
                         .rounded(look.z(8.))
                         .child(div().font_weight(gpui::FontWeight::MEDIUM).child(title))
                         .child(div().flex().flex_wrap().items_center().gap(look.z(6.)).child(div().text_size(look.text(-1.)).text_color(look.c(ui.text_muted)).child("Reviewer")).children(chips))
+                        .child(div().flex().flex_wrap().items_center().gap(look.z(6.)).child(div().text_size(look.text(-1.)).text_color(look.c(ui.text_muted)).child("Role")).children(role_chips))
                         .child(
                             div()
                                 .px(look.z(8.))
@@ -775,7 +799,7 @@ impl Workspace {
                             div()
                                 .text_size(look.text(-2.))
                                 .text_color(look.c(ui.text_muted))
-                                .child("↩ start · ↑↓ reviewer · esc cancel. It reads the task's diff and chat in the same worktree, on the reviewer's own account (one more session's usage). Read-only: Qur denies every edit or command it asks for and starts it in plan or read-only mode; that's Qur's rule, not an OS sandbox."),
+                                .child("↩ start · ↑↓ reviewer · ⇥ role · esc cancel. It reads the task's diff and chat in the same worktree, on the reviewer's own account (one more session's usage). Read-only: Qur denies every edit or command it asks for and starts it in plan or read-only mode; that's Qur's rule, not an OS sandbox."),
                         )
                         .into_any_element(),
                 ))

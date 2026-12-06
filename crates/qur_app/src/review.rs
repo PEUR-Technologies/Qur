@@ -19,12 +19,12 @@ pub const ENTRY_CAP: usize = 3 * 1024;
 pub const DIFF_CAP: usize = 96 * 1024;
 /// Bytes of the plan (Review Agent's Plan…).
 pub const PLAN_CAP: usize = 16 * 1024;
-/// Bytes of the user's instruction line.
+/// Bytes of the user's instruction line (and of a role's prompt).
 pub const INSTRUCTION_CAP: usize = 2 * 1024;
 /// Bytes of findings handed back to the agent.
 pub const FINDINGS_CAP: usize = 32 * 1024;
 /// The whole review prompt never exceeds this (the caps above, plus the fixed text).
-pub const PROMPT_CAP: usize = THREAD_CAP + DIFF_CAP + PLAN_CAP + INSTRUCTION_CAP + 8 * 1024;
+pub const PROMPT_CAP: usize = THREAD_CAP + DIFF_CAP + PLAN_CAP + 2 * INSTRUCTION_CAP + 8 * 1024;
 
 /// What's reviewed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,9 +192,9 @@ Read files in the working directory when you need more context than the diff.";
 
 const FINDING_FORMAT: &str = "For each finding: Location, Issue, Criticality: N/10, Suggestion. Always write the score with the /10. Bullets only, no prose.";
 
-const DIMENSIONS: &str = "Only raise findings you would block a pull request on: real bugs, real risks, or a clearly better approach. No nitpicks, no speculation.
+const SCORING: &str = "Score each finding by severity, likelihood, user impact and engineering risk: 10/10 blocks a release, 7-9/10 is high risk, 4-6/10 matters but needn't block, 1-3/10 is minor.";
 
-Score each finding by severity, likelihood, user impact and engineering risk: 10/10 blocks a release, 7-9/10 is high risk, 4-6/10 matters but needn't block, 1-3/10 is minor.
+const DIMENSIONS: &str = "Only raise findings you would block a pull request on: real bugs, real risks, or a clearly better approach. No nitpicks, no speculation.
 
 Look at:
 1. Correctness: logic errors, wrong assumptions, broken edge cases, regressions.
@@ -208,9 +208,40 @@ Check the surrounding code for existing patterns before suggesting new ones.
 If you have no blocking findings, say so in one line.
 End with a short section \"Things that might be intentional (confirm)\" with up to 3 items.";
 
+/// Built-in reviewer roles: (name, what it looks at). The first, with no
+/// focus of its own, is the general second opinion (`DIMENSIONS`).
+pub const ROLES: &[(&str, &str)] = &[
+    ("Second opinion", ""),
+    (
+        "Bug check",
+        "Only look for correctness bugs: logic errors, wrong assumptions, broken edge cases (empty, huge, concurrent or failing input), callers or tests this change breaks, and missing or swallowed error handling. Ignore style, performance and design unless they cause a bug.",
+    ),
+    (
+        "Security check",
+        "Only look for security problems: injection (shell, SQL, path, HTML), secrets in code or logs, missing or wrong auth and permission checks, unvalidated input crossing a trust boundary (network, files, users, other processes), unsafe deserialization, and risky or unpinned dependencies. Ignore everything else.",
+    ),
+    (
+        "Simplify",
+        "Only look for what can be simpler: dead code, duplication, code that reimplements something the codebase or standard library already has, abstractions or options nothing uses, and over-engineering. For each finding say what to delete or merge. Don't suggest adding anything.",
+    ),
+];
+
+/// The roles to pick from: the built-ins, then yours from config.toml
+/// (`[[review.roles]]`), skipping ones without a name or a prompt.
+pub fn roles(custom: &[qur_config::ReviewRole]) -> Vec<(String, String)> {
+    let builtin = ROLES.iter().map(|(n, f)| (n.to_string(), f.to_string()));
+    let mine = custom
+        .iter()
+        .filter(|r| !r.name.trim().is_empty() && !r.prompt.trim().is_empty())
+        .map(|r| (r.name.trim().to_string(), r.prompt.trim().to_string()));
+    builtin.chain(mine).collect()
+}
+
 /// What the reviewer is sent: the task's thread, its diff (and plan), the
-/// findings format, and the user's instruction. Never longer than `PROMPT_CAP`.
-pub fn review_prompt(subject: Subject, thread: &str, base: &str, diff: &str, plan: Option<&str>, instruction: &str) -> String {
+/// findings format, the role's focus (empty: the general one), and the
+/// user's instruction. Never longer than `PROMPT_CAP`.
+#[allow(clippy::too_many_arguments)]
+pub fn review_prompt(subject: Subject, thread: &str, base: &str, diff: &str, plan: Option<&str>, focus: &str, instruction: &str) -> String {
     let mut p = format!("{READ_ONLY}\n\n");
     let thread = clip(thread, THREAD_CAP);
     if !thread.is_empty() {
@@ -233,7 +264,9 @@ pub fn review_prompt(subject: Subject, thread: &str, base: &str, diff: &str, pla
             p.push_str("Review the work so far: the diff above is everything the task changed against its base commit. Put bugs, regressions and risky complexity first.\n");
         }
     }
-    p.push_str(&format!("{FINDING_FORMAT}\n\n{DIMENSIONS}\n\n{SENSITIVITY}\n"));
+    let focus = clip(focus.trim(), INSTRUCTION_CAP);
+    let focus = if focus.is_empty() { DIMENSIONS } else { &focus };
+    p.push_str(&format!("{FINDING_FORMAT}\n\n{SCORING}\n\n{focus}\n\n{SENSITIVITY}\n"));
     let instruction = clip(instruction.trim(), INSTRUCTION_CAP);
     if !instruction.is_empty() {
         p.push_str(&format!("\n<additional_instructions>\n{instruction}\n</additional_instructions>\n"));
@@ -448,17 +481,29 @@ mod tests {
 
     #[test]
     fn prompt_has_the_parts_and_obeys_the_cap() {
-        let p = review_prompt(Subject::Work, "<user>\nFix nav\n</user>\n", "0123456789abcdef", "diff --git a/x b/x\n", None, "focus on the tests");
+        let p = review_prompt(Subject::Work, "<user>\nFix nav\n</user>\n", "0123456789abcdef", "diff --git a/x b/x\n", None, "", "focus on the tests");
         for part in ["read-only", "<task_thread>", "Fix nav", "<task_diff base=\"0123456789ab\">", "Criticality: N/10", "Things that might be intentional", "<additional_instructions>\nfocus on the tests"] {
             assert!(p.contains(part), "missing {part}");
         }
         assert!(!p.contains("<plan_to_review>"));
-        let plan = review_prompt(Subject::Plan, "", "abc", "", Some("- [ ] add tests"), "");
+        let plan = review_prompt(Subject::Plan, "", "abc", "", Some("- [ ] add tests"), "", "");
         assert!(plan.contains("<plan_to_review>\n- [ ] add tests") && plan.contains("(no changes yet)") && !plan.contains("<task_thread>") && !plan.contains("additional_instructions"));
         let huge = "z".repeat(1_000_000);
-        let p = review_prompt(Subject::Plan, &huge, "abc", &huge, Some(&huge), &huge);
+        let p = review_prompt(Subject::Plan, &huge, "abc", &huge, Some(&huge), &huge, &huge);
         assert!(p.len() <= PROMPT_CAP, "{} > {PROMPT_CAP}", p.len());
         assert!(p.ends_with("</additional_instructions>\n"), "each part is capped on its own; the whole is never cut");
+    }
+
+    #[test]
+    fn roles_change_only_the_focus() {
+        let role = |name: &str, prompt: &str| qur_config::ReviewRole { name: name.into(), prompt: prompt.into() };
+        let r = roles(&[role(" Perf ", "Only look for slow paths."), role("", "nameless"), role("Empty", " ")]);
+        let names: Vec<&str> = r.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["Second opinion", "Bug check", "Security check", "Simplify", "Perf"], "built-ins first, bad ones skipped");
+        let general = review_prompt(Subject::Work, "", "abc", "", None, &r[0].1, "");
+        assert!(general.contains("1. Correctness") && general.contains("Criticality: N/10"));
+        let sec = review_prompt(Subject::Work, "", "abc", "", None, &r[2].1, "");
+        assert!(sec.contains("injection") && !sec.contains("1. Correctness") && sec.contains("read-only") && sec.contains("Score each finding"));
     }
 
     #[test]

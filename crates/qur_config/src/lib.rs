@@ -53,6 +53,23 @@ pub struct Config {
     pub layout: LayoutConfig,
     pub agents: AgentsConfig,
     pub terminal: TerminalConfig,
+    pub review: ReviewConfig,
+}
+
+/// Second-opinion review: your own reviewer roles (`[[review.roles]]`),
+/// listed after the built-in ones.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ReviewConfig {
+    pub roles: Vec<ReviewRole>,
+}
+
+/// A named reviewer: what it's asked to look at, in place of the general list.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ReviewRole {
+    pub name: String,
+    pub prompt: String,
 }
 
 /// Structured (ACP) agents.
@@ -293,6 +310,7 @@ impl Default for Config {
             layout: LayoutConfig::default(),
             agents: AgentsConfig::default(),
             terminal: TerminalConfig::default(),
+            review: ReviewConfig::default(),
         }
     }
 }
@@ -929,6 +947,15 @@ mod tests {
         let (c, err) = Config::load_from(&p);
         assert!(err.is_none());
         assert_eq!(c.agents.idle_release, 0);
+    }
+
+    #[test]
+    fn review_roles() {
+        let p = tmp("review").join("config.toml");
+        std::fs::write(&p, "[[review.roles]]\nname = \"Perf\"\nprompt = \"Only slow paths.\"\n\n[[review.roles]]\nname = \"Docs\"\n").unwrap();
+        let (c, err) = Config::load_from(&p);
+        assert!(err.is_none(), "{err:?}");
+        assert_eq!(c.review.roles, vec![ReviewRole { name: "Perf".into(), prompt: "Only slow paths.".into() }, ReviewRole { name: "Docs".into(), prompt: String::new() }]);
     }
 
     #[test]

@@ -205,8 +205,9 @@ enum Overlay {
     /// `wait`: "Start when usage resets" is on; `Some(None)` while the reset time is read.
     NewTask { input: Entity<PromptInput>, agent: usize, plan: bool, open: bool, wait: Option<Option<u64>> },
     /// Review Agent's Work… / Plan…: the reviewer (agent and model) for
-    /// task `task`, and an optional instruction line.
-    Review { input: Entity<TextInput>, task: String, subject: Subject, choices: Vec<review::Choice>, chosen: usize, touched: bool },
+    /// task `task`, its role (`review::roles`, picked with Tab), and an
+    /// optional instruction line.
+    Review { input: Entity<TextInput>, task: String, subject: Subject, choices: Vec<review::Choice>, chosen: usize, touched: bool, roles: Vec<(String, String)>, role: usize },
     /// Agent > Clean Up Worktrees…: what Qur's worktrees take, and removing leftovers.
     Cleanup(cleanup::Cleanup),
 }
