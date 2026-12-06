@@ -380,6 +380,30 @@ fn term_config() -> TermConfig {
     }
 }
 
+/// zsh reads `$ZDOTDIR/.zshenv` first: this one puts the user's ZDOTDIR back
+/// (so their .zprofile, .zshrc and history load as always), sources their
+/// .zshenv, then wraps the prompt in OSC 133 marks. The hooks go last on the
+/// first prompt, after any theme's, so a theme rebuilding PS1 keeps them.
+const ZSH_SHIM: &str = r#"# Written by Qur on every new shell; edits are lost.
+if [[ -n $QUR_ZDOTDIR ]]; then ZDOTDIR=$QUR_ZDOTDIR; else unset ZDOTDIR; fi
+unset QUR_ZDOTDIR
+[[ -f ${ZDOTDIR:-$HOME}/.zshenv ]] && builtin source ${ZDOTDIR:-$HOME}/.zshenv
+_qur_precmd() {
+  local s=$?
+  (( _qur_ran )) && print -n "\e]133;D;$s\a"
+  _qur_ran=0
+  print -n "\e]7;file://${HOST}${PWD}\a"
+  [[ $PS1 == *133\;A* ]] || PS1=$'%{\e]133;A\a%}'$PS1$'%{\e]133;B\a%}'
+}
+_qur_preexec() { _qur_ran=1; print -n "\e]133;C\a"; }
+_qur_init() {
+  precmd_functions=(${precmd_functions:#_qur_init} _qur_precmd)
+  preexec_functions+=(_qur_preexec)
+  _qur_precmd
+}
+precmd_functions+=(_qur_init)
+"#;
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_pty(cwd: &Path, run: Option<&str>, id: usize, title: TitleCell, colors: ColorsCell, bell: BellCell, clip: ClipCell, geo: images::GeoCell) -> std::io::Result<Spawned> {
     let (tx, rx) = unbounded();
@@ -393,6 +417,7 @@ fn spawn_pty(cwd: &Path, run: Option<&str>, id: usize, title: TitleCell, colors:
         _ => shell(),
     };
     let plain = run.is_none() && program == shell();
+    let zsh = Path::new(&program).file_name().is_some_and(|f| f == "zsh");
     let mut args = vec!["-u".into(), "ANTHROPIC_API_KEY".into(), "-u".into(), "OPENAI_API_KEY".into(), program, "-l".into()];
     if let Some(cmd) = run {
         // The shell stays open after the agent exits.
@@ -412,6 +437,16 @@ fn spawn_pty(cwd: &Path, run: Option<&str>, id: usize, title: TitleCell, colors:
     // window's shell (and its first frame) up to ~250 ms.
     if !plain {
         env.insert("PATH".into(), qur_agents::login_path().into());
+    }
+    if run.is_none() && zsh {
+        // Prompt marks (OSC 133) for Cmd+Up/Down. Without the shim the shell just has none.
+        let dir = qur_config::qur_home().join("zsh");
+        if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(".zshenv"), ZSH_SHIM)).is_ok() {
+            if let Some(z) = std::env::var_os("ZDOTDIR") {
+                env.insert("QUR_ZDOTDIR".into(), z.to_string_lossy().into_owned());
+            }
+            env.insert("ZDOTDIR".into(), dir.to_string_lossy().into_owned());
+        }
     }
     let opts = tty::Options {
         shell: Some(tty::Shell::new("/usr/bin/env".into(), args)),
@@ -446,6 +481,28 @@ fn restore_selection<T: EventListener>(t: &mut Term<T>, (sel, hist): (Selection,
         }
     };
     sel.map(|s| (s, now))
+}
+
+/// Lines where a prompt starts (cells tagged by `images::mark`), oldest first.
+/// The tags live in the grid, so these stay right through scrolling and reflow.
+fn prompt_lines<T>(t: &Term<T>) -> Vec<i32> {
+    let (mut out, mut last) = (Vec::new(), None);
+    for l in -(t.history_size() as i32)..t.screen_lines() as i32 {
+        let row = &t.grid()[Line(l)];
+        let n = (0..t.columns()).find_map(|c| row[Column(c)].hyperlink().and_then(|h| images::mark_tag(h.uri())));
+        if n.is_some() {
+            if n != last {
+                out.push(l);
+            }
+            last = n;
+        }
+    }
+    out
+}
+
+/// The prompt line before (`up`) or after the top line `top`.
+fn prompt_jump(marks: &[i32], top: i32, up: bool) -> Option<i32> {
+    if up { marks.iter().rev().find(|&&l| l < top) } else { marks.iter().find(|&&l| l > top) }.copied()
 }
 
 /// Every process in the session the PTY child leads (setsid: sid == child pid).
@@ -1511,6 +1568,28 @@ impl TerminalPanel {
         }
         cx.notify();
     }
+    fn prev_prompt(&mut self, _: &ta::PrevPrompt, _: &mut Window, cx: &mut Context<Self>) {
+        self.jump_prompt(true, cx)
+    }
+    fn next_prompt(&mut self, _: &ta::NextPrompt, _: &mut Window, cx: &mut Context<Self>) {
+        self.jump_prompt(false, cx)
+    }
+    /// Scroll the previous / next prompt to the top; past the last one, to the bottom.
+    fn jump_prompt(&mut self, up: bool, cx: &mut Context<Self>) {
+        let Some(s) = self.sessions.get(self.active) else { return };
+        let mut t = s.term.lock();
+        let off = t.grid().display_offset() as i32;
+        match prompt_jump(&prompt_lines(&t), -off, up) {
+            Some(l) => {
+                let target = (-l).clamp(0, t.history_size() as i32);
+                t.scroll_display(Scroll::Delta(target - off));
+            }
+            None if !up => t.scroll_display(Scroll::Bottom),
+            None => {}
+        }
+        drop(t);
+        cx.notify();
+    }
     fn line_start(&mut self, _: &ta::SendLineStart, _: &mut Window, cx: &mut Context<Self>) {
         self.write_active(vec![0x01], cx)
     }
@@ -2378,6 +2457,8 @@ impl Render for TerminalPanel {
             .on_action(cx.listener(Self::line_end))
             .on_action(cx.listener(Self::kill_line))
             .on_action(cx.listener(Self::back_tab))
+            .on_action(cx.listener(Self::prev_prompt))
+            .on_action(cx.listener(Self::next_prompt))
             .on_action(cx.listener(Self::copy_action))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::select_all))
@@ -2970,6 +3051,38 @@ mod tests {
         t.selection = None;
         restore_selection(&mut t, kept).unwrap();
         assert_eq!(t.selection_to_string().as_deref(), Some("beta\n> prompt"));
+    }
+
+    #[test]
+    fn prompt_marks_survive_scrolling() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::term::test::TermSize;
+        let mut t = Term::new(TermConfig { scrolling_history: 6, ..TermConfig::default() }, &TermSize::new(20, 4), VoidListener);
+        let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
+        let prompt = |cmd: &str| format!("\x1b]8;;qurmark:{cmd}\x1b\\$ \x1b]8;;\x1b\\{cmd}\r\n");
+        // Two prompts back to back (an empty command) stay two marks.
+        parser.advance(&mut t, format!("{}{}out\r\n{}", prompt("1"), prompt("2"), prompt("3")).as_bytes());
+        let first = prompt_lines(&t);
+        assert_eq!(first.len(), 3);
+        // Output scrolls them into the scrollback: they move up with their lines.
+        parser.advance(&mut t, b"a\r\nb\r\n");
+        let moved = prompt_lines(&t);
+        assert_eq!(moved, first.iter().map(|l| l - 2).collect::<Vec<_>>());
+        assert!(moved[0] < 0);
+        // Off the end of the scrollback, a mark is gone.
+        parser.advance(&mut t, b"c\r\nd\r\ne\r\nf\r\n");
+        assert_eq!(prompt_lines(&t).len(), 2);
+    }
+
+    #[test]
+    fn prompt_jump_finds_neighbours() {
+        let marks = [-30, -12, -3, 5];
+        assert_eq!(prompt_jump(&marks, 0, true), Some(-3));
+        assert_eq!(prompt_jump(&marks, -3, true), Some(-12));
+        assert_eq!(prompt_jump(&marks, -30, true), None);
+        assert_eq!(prompt_jump(&marks, -12, false), Some(-3));
+        assert_eq!(prompt_jump(&marks, 0, false), Some(5));
+        assert_eq!(prompt_jump(&marks, 5, false), None);
     }
 
     #[test]
