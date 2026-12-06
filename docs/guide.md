@@ -172,7 +172,7 @@ Everything lives in `~/Library/Application Support/Qur/`. Qur never writes into 
 | `projects/<id>.tasks.toml` | Tasks, so they survive restarts and resume their sessions. |
 | `worktrees/<id>/<task>/` | The task worktrees. |
 
-In your repo, an optional **`.worktreeinclude`** file lists one path per line, for example `.env`, `node_modules` or `apps/*/.env`. A leading `/` means the repo root, as in `.gitignore`. Qur copies those paths into each new worktree with APFS copy-on-write. The copy is instant and takes no extra disk. Qur leaves alone any files the worktree already has.
+In your repo, an optional **`.worktreeinclude`** file uses `.gitignore` syntax, for example `.env*`, `!.env.example`, `apps/*/.env` or `node_modules/`. Qur copies the git-ignored files it matches into each new worktree with APFS copy-on-write, so the copy is instant and takes no extra disk. Without the file, Qur copies `.env` and `.env.*` files, except `.env.example`. Qur never copies tracked files, links that point outside the repo, or anything inside a `node_modules` folder you didn't list, and it leaves alone files the worktree already has. The `[worktree] setup` command (say `pnpm i` or `uv sync`) then runs in the new worktree, with its output shown in the agent's chat or terminal. If it fails, you see the error and the agent starts anyway.
 
 ### Keymap
 

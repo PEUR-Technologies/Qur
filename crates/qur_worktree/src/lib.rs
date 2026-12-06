@@ -113,91 +113,71 @@ pub fn remove(root: &Path, path: &Path, branch: &str, force: bool) -> Result<(),
     git(root, &["branch", if force { "-D" } else { "-d" }, branch]).map(|_| ())
 }
 
-/// Copy what the repo's `.worktreeinclude` lists into a new worktree
-/// (decision 22, from Orca). One path per line, relative to the repo root;
-/// `#` comments; `*`/`?` globs match within the last path component (e.g.
-/// `apps/*/.env`). Typical: `.env`, `node_modules`. Copies use APFS
-/// copy-on-write (`cp -c`), so even `node_modules` is instant and free on
-/// disk; falls back to a plain copy on other file systems. Existing files in
-/// the worktree are left alone. Returns the relative paths copied.
+/// Used when the repo has no `.worktreeinclude`.
+const DEFAULT_INCLUDES: &str = ".env\n.env.*\n!.env.example\n";
+
+/// Copy git-ignored files the repo's `.worktreeinclude` names into a new
+/// worktree (decision 22, from Orca). Gitignore syntax, matched by git itself;
+/// without the file, `.env` and `.env.*` (not `.env.example`). Tracked and
+/// untracked-but-not-ignored files are never copied, nor symlinks pointing
+/// out of the repo, nor anything inside a `node_modules` (a `node_modules/`
+/// line still copies the whole folder). Copies use APFS copy-on-write
+/// (`cp -c`), falling back to a plain copy. Existing files in the worktree
+/// are left alone. Returns the relative paths copied.
 pub fn copy_includes(root: &Path, worktree: &Path) -> Result<Vec<PathBuf>, String> {
-    let Ok(list) = std::fs::read_to_string(root.join(".worktreeinclude")) else { return Ok(Vec::new()) };
-    let mut copied = Vec::new();
+    let list = std::fs::read_to_string(root.join(".worktreeinclude")).unwrap_or_else(|_| DEFAULT_INCLUDES.into());
+    let mut args = vec!["ls-files", "--others", "--ignored", "--directory", "-z"];
     for line in list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        // A leading `/` anchors to the repo root, as in .gitignore (it must never be
-        // read as an absolute path).
-        let pat = line.trim_start_matches("./").trim_start_matches('/').trim_end_matches('/');
-        if pat.is_empty() || pat.split('/').any(|c| c == "..") {
+        // `./x` (not gitignore syntax) means `/x`; `/` alone would match everything.
+        let pat = line.strip_prefix("./").unwrap_or(line);
+        if !pat.trim_start_matches(['!', '/']).is_empty() {
+            args.extend(["--exclude", pat]);
+        }
+    }
+    if args.len() == 5 {
+        return Ok(Vec::new());
+    }
+    let listed = git(root, &args)?;
+    let entries: Vec<&str> = listed.split('\0').filter(|e| !e.is_empty()).collect();
+    // git also lists the folders that merely contain a match (with the match
+    // under them); a folder that matched itself is listed alone.
+    let candidates: Vec<&str> = entries
+        .iter()
+        .copied()
+        .filter(|e| !e.ends_with('/') || !entries.iter().any(|o| o.len() > e.len() && o.starts_with(e)))
+        .filter(|e| !e.trim_end_matches('/').split('/').rev().skip(1).any(|c| c == "node_modules"))
+        .collect();
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Only what the repo itself ignores (exit 1 = none of them).
+    // shortcut: git C-quotes names with quotes or newlines, so those are skipped; use --stdin -z if anyone needs them.
+    let mut check = vec!["-c", "core.quotePath=false", "check-ignore", "--"];
+    check.extend(&candidates);
+    let ignored = git(root, &check).unwrap_or_default();
+    let real_root = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
+    let mut copied = Vec::new();
+    for rel in ignored.lines().map(|e| e.trim_end_matches('/')).filter(|e| !e.is_empty()) {
+        let rel = PathBuf::from(rel);
+        let (src, dst) = (root.join(&rel), worktree.join(&rel));
+        let Ok(meta) = std::fs::symlink_metadata(&src) else { continue };
+        if meta.is_symlink() && !src.canonicalize().is_ok_and(|t| t.starts_with(&real_root)) {
             continue; // never reach outside the repo
         }
-        for rel in expand(root, pat) {
-            let (src, dst) = (root.join(&rel), worktree.join(&rel));
-            if !src.exists() || dst.exists() {
-                continue;
-            }
-            if let Some(parent) = dst.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-            }
-            let ok = Command::new("cp").args(["-cRp"]).arg(&src).arg(&dst).status().map(|s| s.success()).unwrap_or(false)
-                || Command::new("cp").args(["-Rp"]).arg(&src).arg(&dst).status().map(|s| s.success()).unwrap_or(false);
-            if !ok {
-                return Err(format!("couldn't copy {} into the worktree", rel.display()));
-            }
-            copied.push(rel);
+        if std::fs::symlink_metadata(&dst).is_ok() {
+            continue;
         }
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        let ok = Command::new("cp").args(["-cRp"]).arg(&src).arg(&dst).status().map(|s| s.success()).unwrap_or(false)
+            || Command::new("cp").args(["-Rp"]).arg(&src).arg(&dst).status().map(|s| s.success()).unwrap_or(false);
+        if !ok {
+            return Err(format!("couldn't copy {} into the worktree", rel.display()));
+        }
+        copied.push(rel);
     }
     Ok(copied)
-}
-
-/// Relative paths matching `pat` (globs only in the last component).
-fn expand(root: &Path, pat: &str) -> Vec<PathBuf> {
-    let (dir, last) = match pat.rsplit_once('/') {
-        Some((d, l)) => (d, l),
-        None => ("", pat),
-    };
-    let dirs: Vec<PathBuf> = if dir.contains(['*', '?']) {
-        // One level of glob in the folder part (apps/*/.env).
-        let (pre, mid) = dir.rsplit_once('/').unwrap_or(("", dir));
-        std::fs::read_dir(root.join(pre))
-            .map(|rd| {
-                rd.filter_map(Result::ok)
-                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && glob_match(mid, &e.file_name().to_string_lossy()))
-                    .map(|e| Path::new(pre).join(e.file_name()))
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        vec![PathBuf::from(dir)]
-    };
-    let mut out = Vec::new();
-    for d in dirs {
-        if last.contains(['*', '?']) {
-            if let Ok(rd) = std::fs::read_dir(root.join(&d)) {
-                for e in rd.filter_map(Result::ok) {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    if glob_match(last, &name) {
-                        out.push(d.join(name));
-                    }
-                }
-            }
-        } else {
-            out.push(d.join(last));
-        }
-    }
-    out
-}
-
-fn glob_match(pat: &str, s: &str) -> bool {
-    fn go(p: &[char], s: &[char]) -> bool {
-        match (p.first(), s.first()) {
-            (None, None) => true,
-            (Some('*'), _) => go(&p[1..], s) || (!s.is_empty() && go(p, &s[1..])),
-            (Some('?'), Some(_)) => go(&p[1..], &s[1..]),
-            (Some(a), Some(b)) if a == b => go(&p[1..], &s[1..]),
-            _ => false,
-        }
-    }
-    go(&pat.chars().collect::<Vec<_>>(), &s.chars().collect::<Vec<_>>())
 }
 
 /// Run the project's setup command in a new worktree through the login shell
@@ -498,8 +478,46 @@ mod tests {
     }
 
     #[test]
-    fn globs() {
-        assert!(glob_match("*.env", "web.env") && glob_match(".env*", ".env.local") && !glob_match("a?c", "abbc"));
+    fn worktreeinclude_default_and_safety() {
+        let r = repo("inc3");
+        let w = |p: &str, s: &str| {
+            let f = r.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, s).unwrap();
+        };
+        w(".gitignore", ".env*\nnode_modules/\n*.key\n");
+        w("tracked/.env", "tracked\n");
+        git(&r, &["add", "-f", "tracked/.env", ".gitignore"]).unwrap();
+        commit_all(&r, "tracked");
+        w("tracked/.env", "edited in main\n");
+        w(".env", "root\n");
+        w(".env.local", "local\n");
+        w(".env.example", "example\n");
+        w("apps/web/.env", "web\n");
+        w("node_modules/pkg/.env", "dep\n");
+        w("notes/.env.draft", "x\n");
+        w("notes/.gitignore", "!.env.draft\n"); // untracked but not ignored
+        let outside = r.with_extension("outside.key");
+        std::fs::write(&outside, "secret\n").unwrap();
+        std::os::unix::fs::symlink(&outside, r.join(".env.outside")).unwrap();
+        std::os::unix::fs::symlink(".env", r.join(".env.inside")).unwrap();
+
+        // No .worktreeinclude: .env and .env.* at any depth, not .env.example.
+        let c = create(&r, &r.with_extension("wt"), "claude", "inc3").unwrap();
+        let mut copied: Vec<String> = copy_includes(&r, &c.path).unwrap().iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        copied.sort();
+        assert_eq!(copied, [".env", ".env.inside", ".env.local", "apps/web/.env"]);
+        assert_eq!(std::fs::read_to_string(c.path.join("tracked/.env")).unwrap(), "tracked\n", "tracked files come from the commit");
+        assert!(!c.path.join(".env.outside").exists() && !c.path.join("node_modules").exists());
+
+        // Patterns are honoured, including negation; tracked and unignored never.
+        w(".worktreeinclude", "*.key\n.env*\n!.env.local\nnotes/\ntracked/\nnode_modules/\n");
+        let c = create(&r, &r.with_extension("wt"), "claude", "inc3b").unwrap();
+        let mut copied: Vec<String> = copy_includes(&r, &c.path).unwrap().iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        copied.sort();
+        assert_eq!(copied, [".env", ".env.example", ".env.inside", "apps/web/.env", "node_modules"]);
+        assert!(!c.path.join("notes").exists());
+        std::fs::remove_file(outside).unwrap();
     }
 
     #[test]

@@ -495,11 +495,11 @@ impl Workspace {
                                             if !out.trim().is_empty() {
                                                 a.output(out, cx);
                                             }
-                                            if ok {
-                                                a.send(text, mentions, cx);
-                                            } else {
-                                                a.set_error("setup failed; fix it and send the task again".into(), cx);
+                                            // A failed setup is shown, but the agent starts anyway.
+                                            if !ok {
+                                                a.notice("Setup failed (output above). Starting the agent anyway.", cx);
                                             }
+                                            a.send(text, mentions, cx);
                                         });
                                     })
                                     .detach();
@@ -569,6 +569,7 @@ impl Workspace {
         let root = self.root.clone();
         let dir = qur_agents::worktrees_dir(&self.project_id);
         let bg = cx.background_executor().clone();
+        let setup = self.project.worktree.setup.clone().filter(|s| !s.trim().is_empty());
         cx.spawn_in(window, async move |this, cx| {
             let created = bg
                 .spawn(async move {
@@ -598,6 +599,9 @@ impl Workspace {
                         turns: Vec::new(), review: None, pr_url: None,
                     };
                     this.add_term_task(record, window, cx);
+                    if let Some(t) = this.term_tasks.last_mut() {
+                        t.first_run = setup.map(|s| FirstRun { prompt: String::new(), setup: Some(s) });
+                    }
                     this.apply_look(window, cx);
                     this.save_tasks(cx);
                     this.select(Some(Selected::TermTask(c.slug)), window, cx);
@@ -1080,14 +1084,14 @@ fn shell_command(def: &AgentDef) -> String {
     std::iter::once(def.command.as_str()).chain(def.args.iter().map(String::as_str)).map(shell_quote).collect::<Vec<_>>().join(" ")
 }
 
-/// Setup, then the agent (decision 22). The marker file is touched when setup
-/// ends, worked or not, so turns start counting from there.
+/// Setup, then the agent (decision 22), which starts even when setup fails.
+/// The marker file is touched when setup ends, so turns start counting there.
 fn setup_wrapper(setup: &str, command: &str, marker: &Path) -> String {
     let touch = format!(": > {}", shell_quote(&marker.to_string_lossy()));
     format!(
-        "echo {}; if {setup}; then {touch}; {command}; else {touch}; echo; echo {}; fi",
+        "echo {}; if {setup}; then :; else echo; echo {}; fi; {touch}; {command}",
         shell_quote(&format!("qur: running setup: {setup}")),
-        shell_quote("qur: setup failed. Fix it, then start the agent from this shell.")
+        shell_quote("qur: setup failed (see above). Starting the agent anyway.")
     )
 }
 
@@ -1129,16 +1133,18 @@ mod tests {
         let cmd = setup_wrapper("pnpm install", "claude 'fix it'", marker);
         assert_eq!(
             cmd,
-            "echo 'qur: running setup: pnpm install'; if pnpm install; then : > '/tmp/qur setup-1'; claude 'fix it'; else : > '/tmp/qur setup-1'; echo; echo 'qur: setup failed. Fix it, then start the agent from this shell.'; fi"
+            "echo 'qur: running setup: pnpm install'; if pnpm install; then :; else echo; echo 'qur: setup failed (see above). Starting the agent anyway.'; fi; : > '/tmp/qur setup-1'; claude 'fix it'"
         );
-        // It runs: setup, the marker, then the agent; a failed setup marks it too.
+        // It runs: setup, the marker, then the agent, which a failed setup doesn't stop.
         let d = std::env::temp_dir().join(format!("qur-setup-test-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        for (setup, agent_ran) in [("true", true), ("false", false)] {
+        for (setup, failed) in [("true", false), ("false", true)] {
             let m = d.join(format!("marker-{setup}"));
             let out = std::process::Command::new("/bin/sh").arg("-c").arg(setup_wrapper(setup, "echo agent", &m)).output().unwrap();
+            let out = String::from_utf8_lossy(&out.stdout);
             assert!(m.exists(), "{setup}: marker");
-            assert_eq!(String::from_utf8_lossy(&out.stdout).contains("\nagent\n"), agent_ran, "{setup}");
+            assert!(out.ends_with("agent\n"), "{setup}: {out}");
+            assert_eq!(out.contains("setup failed"), failed, "{setup}");
         }
         let _ = std::fs::remove_dir_all(&d);
     }
