@@ -118,8 +118,12 @@ const BELL_FLASH: Duration = Duration::from_millis(150);
 /// The program rang the bell (BEL) since the reader last looked.
 type BellCell = Arc<std::sync::atomic::AtomicBool>;
 
+/// Text the program copied (OSC 52), e.g. a yank in vim or tmux over ssh,
+/// for the reader to put on the Mac clipboard.
+type ClipCell = Arc<std::sync::Mutex<Option<String>>>;
+
 #[derive(Clone)]
-pub struct Listener(UnboundedSender<()>, TitleCell, Reply, ColorsCell, BellCell);
+pub struct Listener(UnboundedSender<()>, TitleCell, Reply, ColorsCell, BellCell, ClipCell);
 
 impl Listener {
     fn reply(&self, text: String) {
@@ -159,9 +163,12 @@ impl EventListener for Listener {
                 }
             }
             TermEvent::Bell => self.4.store(true, std::sync::atomic::Ordering::Relaxed),
+            // Clipboard and primary selection both land on the Mac clipboard.
+            TermEvent::ClipboardStore(_, text) => *self.5.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.clone()),
+            // ClipboardLoad stays unanswered: any program (or `cat` of a file) could read the clipboard.
             _ => {}
         }
-        if matches!(ev, TermEvent::Wakeup | TermEvent::ChildExit(_) | TermEvent::Exit | TermEvent::Title(_) | TermEvent::ResetTitle | TermEvent::Bell) {
+        if matches!(ev, TermEvent::Wakeup | TermEvent::ChildExit(_) | TermEvent::Exit | TermEvent::Title(_) | TermEvent::ResetTitle | TermEvent::Bell | TermEvent::ClipboardStore(..)) {
             let _ = self.0.unbounded_send(());
         }
     }
@@ -371,10 +378,11 @@ fn term_config() -> TermConfig {
     }
 }
 
-fn spawn_pty(cwd: &Path, run: Option<&str>, id: usize, title: TitleCell, colors: ColorsCell, bell: BellCell, geo: images::GeoCell) -> std::io::Result<Spawned> {
+#[allow(clippy::too_many_arguments)]
+fn spawn_pty(cwd: &Path, run: Option<&str>, id: usize, title: TitleCell, colors: ColorsCell, bell: BellCell, clip: ClipCell, geo: images::GeoCell) -> std::io::Result<Spawned> {
     let (tx, rx) = unbounded();
     let reply = Reply::default();
-    let listener = Listener(tx, title, reply.clone(), colors, bell);
+    let listener = Listener(tx, title, reply.clone(), colors, bell, clip);
     let (cols, lines) = (100, 12);
     // `env -u` strips vendor API keys so the CLIs use their own logins.
     // `[terminal] shell` for plain shells; an agent's command is written for $SHELL.
@@ -926,8 +934,9 @@ impl TerminalPanel {
         };
         let title = TitleCell::default();
         let bell = BellCell::default();
+        let clip = ClipCell::default();
         let geo = images::geo_cell();
-        let (term, sender, pid, mut rx) = match spawn_pty(cwd, run.as_deref(), id, title.clone(), self.colors.clone(), bell.clone(), geo.clone()) {
+        let (term, sender, pid, mut rx) = match spawn_pty(cwd, run.as_deref(), id, title.clone(), self.colors.clone(), bell.clone(), clip.clone(), geo.clone()) {
             Ok(x) => x,
             Err(e) => {
                 self.message = Some(format!("terminal failed: {e}"));
@@ -946,6 +955,9 @@ impl TerminalPanel {
                         p.sessions[ix].last_output = Some(Instant::now());
                         if bell.swap(false, std::sync::atomic::Ordering::Relaxed) {
                             p.ring(ix, cx);
+                        }
+                        if let Some(text) = clip.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
                         }
                         if p.shown().contains(&id) {
                             cx.notify();
@@ -2892,7 +2904,7 @@ mod tests {
         let light = themes.iter().find(|t| t.appearance == qur_theme::Appearance::Light).expect("a light theme").terminal.clone();
         let dark = themes.iter().find(|t| t.appearance == qur_theme::Appearance::Dark).expect("a dark theme").terminal.clone();
         assert_ne!(rgb(light.background), rgb(dark.background));
-        let listener = |colors: &ColorsCell| Listener(unbounded().0, TitleCell::default(), Reply::default(), colors.clone(), BellCell::default());
+        let listener = |colors: &ColorsCell| Listener(unbounded().0, TitleCell::default(), Reply::default(), colors.clone(), BellCell::default(), ClipCell::default());
         let (a, b) = (ColorsCell::default(), ColorsCell::default());
         let (la, lb) = (listener(&a), listener(&b));
         // Nothing to answer before the panel has its window's colors.
@@ -2907,6 +2919,21 @@ mod tests {
         assert_eq!(lb.color_answer(256).map(hex), Some(rgb(dark.foreground)));
         assert_eq!(la.color_answer(1).map(hex), Some(indexed(1, &light)));
         assert_eq!(lb.color_answer(1).map(hex), Some(indexed(1, &dark)));
+    }
+
+    #[test]
+    fn osc52_copy_is_stored_and_paste_is_not_answered() {
+        let (tx, mut rx) = unbounded();
+        let clip = ClipCell::default();
+        let mut t = Term::new(TermConfig::default(), &alacritty_terminal::term::test::TermSize::new(20, 4), Listener(tx, TitleCell::default(), Reply::default(), ColorsCell::default(), BellCell::default(), clip.clone()));
+        let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
+        // "aGk=" is base64 for "hi".
+        parser.advance(&mut t, b"\x1b]52;c;aGk=\x07");
+        assert_eq!(clip.lock().unwrap().take().as_deref(), Some("hi"));
+        assert!(rx.try_recv().is_ok(), "the reader is woken");
+        // Reading the clipboard ("?") stores nothing and replies nothing.
+        parser.advance(&mut t, b"\x1b]52;c;?\x07");
+        assert!(clip.lock().unwrap().is_none());
     }
 
     #[test]

@@ -123,7 +123,7 @@ A file in an agent's worktree (the modal says "in <task>") shows the agent's cha
 | `Cmd+Enter` | New Tiled Terminal: a shell tiled into the terminal on screen, splitting the focused pane along its longer side (like i3/Hyprland); with no terminal shown, a new one. Insert Line Below in the editor | S |
 | `` Ctrl+` `` | Toggle terminal / focus it | S |
 | `Cmd+K` (terminal focused) | Clear terminal | S |
-| `Cmd+C` / `Cmd+V` (terminal focused) | Copy selection / paste (Ctrl+C still sends SIGINT) | S |
+| `Cmd+C` / `Cmd+V` (terminal focused) | Copy selection / paste (Ctrl+C still sends SIGINT). Yanks from vim, tmux or ssh (OSC 52) reach the clipboard too | S |
 | `Ctrl+Tab`-style `Cmd+Shift+[` / `Cmd+Shift+]` | Previous / next terminal | S |
 | `Opt+Left/Right` | Word jump (sends `ESC b` / `ESC f`) | S |
 | `Cmd+Left/Right` | Line start/end (sends `Ctrl+A` / `Ctrl+E`) | S |
