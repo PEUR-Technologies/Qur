@@ -20,6 +20,9 @@ impl Workspace {
                 Mode::Terminal => self.add_term_task(r, window, cx),
             }
         }
+        // Tasks waiting for the plan's reset; any that came due while Qur was closed start now.
+        self.waiting = store.waiting;
+        self.watch_waiting(window, cx);
         self.apply_look(window, cx);
     }
 
@@ -270,6 +273,7 @@ impl Workspace {
         for t in &self.term_tasks {
             store.upsert(t.record.clone());
         }
+        store.waiting = self.waiting.clone();
         let _ = store.save(&self.project_id);
     }
 
@@ -1018,8 +1022,11 @@ impl Workspace {
         let input = cx.new(|cx| PromptInput::new("Describe the task…  (@ to mention a file, ⇧↩ for a new line)", self.root.clone(), cx));
         let sub = cx.subscribe_in(&input, window, |this, input, ev: &PromptEvent, window, cx| match ev {
             PromptEvent::Submit => {
-                let Some(Overlay::NewTask { agent, plan, .. }) = &this.overlay else { return };
-                let (agent, plan) = (*agent, *plan);
+                let Some(Overlay::NewTask { agent, plan, wait, .. }) = &this.overlay else { return };
+                let (agent, plan, wait) = (*agent, *plan, *wait);
+                if wait == Some(None) {
+                    return this.flash("Still reading when your plan resets…", cx);
+                }
                 let (text, mut mentions) = input.update(cx, |i, cx| i.take(cx));
                 // A new task starts from text: attached files go as mentions,
                 // a pasted image as a file in the temp folder.
@@ -1032,7 +1039,13 @@ impl Workspace {
                 }
                 this.overlay = None;
                 this.prev_focus = None;
-                this.start_task(agent, text, mentions, plan, window, cx);
+                match wait {
+                    Some(Some(at)) => {
+                        let agent = this.roster.agents.get(agent).map(|a| a.id.clone()).unwrap_or_default();
+                        this.queue_task(qur_agents::WaitingTask { id: String::new(), agent, text, mentions, plan, at }, window, cx);
+                    }
+                    _ => this.start_task(agent, text, mentions, plan, window, cx),
+                }
             }
             PromptEvent::Cancel => {
                 if this.mention_over_dialog.take().is_none() {
@@ -1070,7 +1083,7 @@ impl Workspace {
         self._subs.push(sub);
         let f = input.read(cx).focus.clone();
         window.focus(&f, cx);
-        self.overlay = Some(Overlay::NewTask { input, agent: 0, plan: false, open: false });
+        self.overlay = Some(Overlay::NewTask { input, agent: 0, plan: false, open: false, wait: None });
         cx.notify();
     }
 }
@@ -1099,7 +1112,7 @@ fn shell_quote(s: &str) -> String {
     }
 }
 
-fn first_line(text: &str) -> String {
+pub(super) fn first_line(text: &str) -> String {
     let l = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("task");
     let mut s: String = l.chars().take(80).collect();
     if l.chars().count() > 80 {

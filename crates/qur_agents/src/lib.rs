@@ -323,6 +323,25 @@ pub struct QueuedMessage {
 pub struct TaskStore {
     #[serde(default, rename = "task")]
     pub tasks: Vec<TaskRecord>,
+    /// New Agent Tasks waiting for the Claude plan's session limit to reset
+    /// (decision 76). No worktree yet: that's made when one starts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<WaitingTask>,
+}
+
+/// A New Agent Task lined up for "Start when usage resets".
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WaitingTask {
+    pub id: String,
+    /// Roster id of the agent to start.
+    pub agent: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan: bool,
+    /// Unix seconds: the reset plus a minute of slack.
+    pub at: u64,
 }
 
 pub fn tasks_path(project_id: &str) -> PathBuf {

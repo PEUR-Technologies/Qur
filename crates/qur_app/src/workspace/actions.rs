@@ -13,10 +13,10 @@ impl Workspace {
             let _ = c.wait();
             self.flash("Keep Awake off", cx);
         } else {
-            match std::process::Command::new("/usr/bin/caffeinate").args(["-dims", "-w", &std::process::id().to_string()]).spawn() {
+            match std::process::Command::new("/usr/bin/caffeinate").args(["-d", "-w", &std::process::id().to_string()]).spawn() {
                 Ok(c) => {
                     self.caffeinate = Some(c);
-                    self.flash("Keep Awake on: the Mac won't sleep while Qur is open", cx);
+                    self.flash("Keep Awake on: the display won't sleep while Qur is open", cx);
                 }
                 Err(e) => self.flash(format!("Couldn't start caffeinate: {e}"), cx),
             }

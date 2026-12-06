@@ -1789,7 +1789,8 @@ impl TerminalPanel {
         }
         drop(t);
         self.sessions[ix].remember_selection();
-        if (pos.y < b.top() || pos.y > b.bottom()) && self.drag_scroll.is_none() {
+        let (top, bottom) = self.drag_edges(b);
+        if (pos.y < top || pos.y > bottom) && self.drag_scroll.is_none() {
             let bg = cx.background_executor().clone();
             self.drag_scroll = Some(cx.spawn(async move |this, cx| {
                 loop {
@@ -1803,6 +1804,13 @@ impl TerminalPanel {
         cx.notify();
     }
 
+    /// Where drag-scrolling starts: half a line inside the pane, so a pane at
+    /// the window's edge (Zen, full screen) still scrolls without leaving the window.
+    fn drag_edges(&self, b: Bounds<Pixels>) -> (Pixels, Pixels) {
+        let band = self.active_cell().1 * 0.5;
+        (b.top() + band, b.bottom() - band)
+    }
+
     /// One tick of drag-scrolling: faster the farther the pointer is past the edge.
     fn drag_scroll_step(&mut self, cx: &mut Context<Self>) -> bool {
         let b = self.sessions.get(self.active).and_then(|s| self.pane_bounds.get(&s.id)).copied();
@@ -1811,10 +1819,11 @@ impl TerminalPanel {
             return false;
         };
         let lh = self.active_cell().1;
-        let lines = if pos.y < b.top() {
-            1 + ((b.top() - pos.y) / lh) as i32
-        } else if pos.y > b.bottom() {
-            -(1 + ((pos.y - b.bottom()) / lh) as i32)
+        let (top, bottom) = self.drag_edges(b);
+        let lines = if pos.y < top {
+            1 + ((top - pos.y) / lh) as i32
+        } else if pos.y > bottom {
+            -(1 + ((pos.y - bottom) / lh) as i32)
         } else {
             self.drag_scroll = None;
             return false;
@@ -2460,6 +2469,7 @@ impl TerminalPanel {
                 let tiled = look.tiles.is_some() && self.standalone.get();
                 // With window gaps every pane is a tile with its own background.
                 let d = if tiled { look.tile(div(), ui.panel_bg) } else { div() };
+                let radius = if opts().cfg.rounded { look.z(opts().cfg.radius) } else { px(0.) };
                 let edge = if on {
                     look.c(look.theme.accents[0].base)
                 } else if !tiled || look.tiles.is_some_and(|t| t.border) {
@@ -2516,7 +2526,7 @@ impl TerminalPanel {
                     .py(look.z(4.))
                     // Tiling-WM look: each pane its own rounded box, the
                     // focused one outlined in the accent.
-                    .when(split && !tiled, |d| d.rounded(look.z(6.)))
+                    .when(split || tiled, |d| d.rounded(radius))
                     .when(split || tiled && look.tiles.is_some_and(|t| t.border), |d| d.border_1().border_color(edge))
                     .child(GridElement { panel: cx.entity(), id })
                     .children(grip)

@@ -73,6 +73,7 @@ One window is one project. There's no permanent editor area. The window is for a
   - You can stop the agent at any time. Messages you send mid-turn are queued. `@` mentions a file and `/` runs agent commands.
   - **Files and images:** paste (`Cmd+V`) files copied in Finder, or drop them on the prompt. They become chips above it. A pasted screenshot or copied image does too. Images go to the agent as images. Images over the 5 MB limit are scaled down, and TIFF and BMP are sent as PNG. Any other file or folder goes as a link the agent reads itself. Click a chip, or a thumbnail or file under a sent message, to see it in the file viewer. Text files open in the code modal. × removes a chip. In the New Agent Task dialog, attached files become mentions.
 - **Plan mode** (Agent > Plan Mode `⌥⌘P`, or "Plan first" in New Agent Task): the agent plans before it edits. Its plan opens in place of the chat with numbered lines. Click a line to comment. Then click **Send Comments** to have it revise, or **Approve** to return to the mode you were in.
+- **Start when usage resets** (a chip in New Agent Task, Claude agents only): near your plan's limit, line a task up for when the session limit resets. Qur reads the reset time from `claude /usage` and shows it on the chip. The task waits in the sidebar ("starts 5:30pm") and starts by itself a minute after the reset, at launch if Qur was closed then. Hover it for **Start now** or ✕ to cancel. If the reset time can't be read, the task isn't queued.
 - **Usage:** the agent's header shows tokens and cost when the adapter reports them ("121.2k tokens · $0.12"). On a subscription, the cost is the adapter's figure.
 - **Idle agents let go of their memory.** Qur stops the processes of a structured agent you haven't looked at once it's idle for 10 minutes. That frees about 220 MB each for Claude. Select the agent or send it a message and the session resumes where it was. Set `[agents] idle_release` in minutes, or 0 for never. Qur never stops agents that are working, waiting for you or holding queued messages. It never stops Agent Terminals.
 - **Chats are kept.** A structured agent's chat survives a restart. Only its last few hundred rows stay in memory. **Show earlier messages** loads the rest from disk.
@@ -122,6 +123,7 @@ One window is one project. There's no permanent editor area. The window is for a
 - **Project search** (`Cmd+Shift+F`) searches the tree you're looking at, either an agent's worktree or your checkout. It takes about 50 ms for 5,000 files. It has case, whole-word and regex options and Replace All.
 - **Alerts:** when an agent finishes, errors or needs approval while you're elsewhere, you get a notification, a Dock badge and a soft chime. Click the notification to jump to the agent. You can turn each one off in `config.toml` (`[alerts]`).
 - **Crash reports** stay on your Mac in `~/Library/Logs/Qur/crash-*.txt`. Qur keeps the newest 10. After a crash, the next launch offers View Report, Report a Problem or Dismiss. Report a Problem opens the issue page. Nothing is uploaded.
+- **Top bar buttons**, beside the traffic lights. **Usage** shows your Claude plan's session use, its reset time and the week's use (from `claude /usage`, every 5 minutes, no tokens spent). **Keep awake** stops the display from sleeping while Qur is open (`caffeinate -d`). Each lights up while on. View > Show Keep Awake in Top Bar hides that one.
 - **Memory:** About and `qur doctor` show what Qur, its agents and terminals use. They also show how much disk the worktrees take.
 
 ### Editor and looks
@@ -139,6 +141,7 @@ One window is one project. There's no permanent editor area. The window is for a
   - Files: open config.toml, keymap.toml and agents.toml.
 
   Changes apply and save as you make them. Esc closes the screen. It also opens by itself on first launch.
+- Split and tiled terminal panes have rounded corners. Terminal > Rounded Corners turns them off, or set `[terminal] rounded` and `radius` (0 to 16) in `config.toml`.
 - Qur has 17 built-in themes plus Auto, which follows macOS. You can set a theme per project, and window transparency with blur. Every theme passes a contrast test.
 - Every command is in the macOS menu bar and the command palette (`Cmd+Shift+P`). There are no toolbars. The one settings screen is Qur > Settings…. Its settings are also menu commands (View > Appearance, Edit > Vim Mode).
 

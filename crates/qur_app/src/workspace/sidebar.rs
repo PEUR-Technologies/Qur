@@ -2,6 +2,7 @@
 //! `[ui] sidebar_sections` gives, on either side, always shown or auto-hidden.
 
 use super::*;
+use super::tasks::first_line;
 
 impl Workspace {
     fn section_header(&self, label: SharedString, look: &Look) -> gpui::Div {
@@ -289,6 +290,45 @@ impl Workspace {
                 }));
             agents.push(row.into_any_element());
         }
+        // Tasks waiting for the plan's reset (decision 76): Start now or ✕ (cancel) on hover.
+        for w in &self.waiting {
+            let id = w.id.clone();
+            let button = |key: &str, label: &'static str| {
+                div()
+                    .id(SharedString::from(format!("waiting-{key}-{id}")))
+                    .relative()
+                    .flex_none()
+                    .px(look.z(4.))
+                    .rounded(look.z(3.))
+                    .invisible()
+                    .group_hover("waiting-row", |d| d.visible())
+                    .hover(|d| d.bg(look.c(ui.hover_bg)))
+                    .text_color(look.c(ui.text_muted))
+                    .child(label)
+                    .children(crate::script::mark(|| format!("waiting-{key}:{id}")))
+            };
+            let row = self
+                .session_row(format!("waiting-{id}").into(), None, first_line(&w.text), format!("starts {}", super::waiting::clock(w.at)), "", false, look)
+                .group("waiting-row")
+                .relative()
+                .cursor_default()
+                .children(crate::script::mark(|| format!("waiting:{id}")))
+                .child(button("start", "Start now").on_click(cx.listener({
+                    let id = id.clone();
+                    move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.start_waiting(&id, window, cx);
+                    }
+                })))
+                .child(button("cancel", "✕").on_click(cx.listener({
+                    let id = id.clone();
+                    move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.cancel_waiting(&id, cx);
+                    }
+                })));
+            agents.push(row.into_any_element());
+        }
         let shells: Vec<gpui::AnyElement> = self
             .shells
             .iter()
@@ -351,40 +391,7 @@ impl Workspace {
             .h_full()
             .flex()
             .flex_col()
-            .overflow_hidden()
-            .when(self.config.ui.keep_awake, |d| d.child({
-                // Keep Awake toggle, above the agents (View > Show Keep Awake in Sidebar).
-                let on = self.caffeinate.is_some();
-                div()
-                    .id("caffeinate")
-                    .mx(look.z(6.))
-                    .mt(look.z(8.))
-                    .px(look.z(8.))
-                    .py(look.z(4.))
-                    .rounded(look.z(4.))
-                    .flex()
-                    .items_center()
-                    .gap(look.z(8.))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(look.c(ui.hover_bg)))
-                    .text_size(look.text(-1.))
-                    .text_color(look.c(if on { ui.text } else { ui.text_muted }))
-                    .child(
-                        // A small switch: filled with the accent when on.
-                        div()
-                            .flex_none()
-                            .w(look.z(22.))
-                            .h(look.z(12.))
-                            .rounded(look.z(6.))
-                            .p(look.z(2.))
-                            .flex()
-                            .when(on, |d| d.justify_end())
-                            .bg(look.c(if on { look.theme.accents[0].base } else { ui.border_strong }))
-                            .child(div().size(look.z(8.)).rounded(look.z(4.)).bg(look.c(ui.editor_bg))),
-                    )
-                    .child(if on { "Keep awake · on" } else { "Keep awake" })
-                    .on_click(cx.listener(|this, _, window, cx| this.caffeinate(&qur::Caffeinate, window, cx)))
-            }));
+            .overflow_hidden();
         // The sections in `[ui] sidebar_sections` order; each header drags
         // onto another to reorder them.
         let mut agents_part = Vec::new();

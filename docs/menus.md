@@ -25,7 +25,7 @@ Qur opens a window without a project when it has none to show: launched (from Fi
 A folder that isn't a git repository opens as a project without git: Source Control, its Git items and Merge Conflicts are disabled. Its first Agent Terminal works in the folder itself; New Agent Task… and further Agent Terminals need a worktree, so they first offer **Initialize Git** (`git init` and a first commit of the folder's files, minus anything `.gitignore`d).
 
 ## File
-- New Agent Task… `Cmd+Shift+N` (in the empty window: asks for the folder first)
+- New Agent Task… `Cmd+Shift+N` (in the empty window: asks for the folder first). Its **Start when usage resets** chip (Claude agents) queues the task for the plan's session reset; a waiting task's sidebar row has Start now and ✕ (cancel) on hover.
 - New Terminal `Cmd+T`
 - New Agent Terminal `Cmd+Shift+T` (in the empty window: asks for the folder first)
 - New Window `Cmd+N` (the empty window; an idle one is brought forward)

@@ -99,6 +99,21 @@ impl Workspace {
                 }
             })
             .child(self.traffic_lights(look, cx))
+            .child({
+                let on = self.config.ui.plan_usage;
+                let label: SharedString = match (&self.usage, on) {
+                    (Some(u), true) => u.clone().into(),
+                    (None, true) => "Usage …".into(),
+                    _ => "Usage".into(),
+                };
+                bar_toggle("plan-usage", label, on, look).on_click(cx.listener(|this, _, window, cx| this.toggle_plan_usage(&qur::PlanUsage, window, cx)))
+            })
+            .when(self.config.ui.keep_awake, |d| {
+                d.child(
+                    bar_toggle("caffeinate", "Keep awake", self.caffeinate.is_some(), look)
+                        .on_click(cx.listener(|this, _, window, cx| this.caffeinate(&qur::Caffeinate, window, cx))),
+                )
+            })
             .child(
                 div()
                     .id("project")
@@ -209,6 +224,97 @@ impl Workspace {
 
 /// Hide or show the close, minimize and zoom buttons (zen mode, full screen). GPUI only
 /// moves them, so this asks AppKit directly.
+/// A text button in the top bar that lights up in the accent while on.
+fn bar_toggle(id: &'static str, label: impl Into<SharedString>, on: bool, look: &Look) -> gpui::Stateful<gpui::Div> {
+    let ui = &look.theme.ui;
+    let accent = look.theme.accents[0].base;
+    div()
+        .id(id)
+        .flex_none()
+        .px(look.z(6.))
+        .rounded(look.z(4.))
+        .cursor_pointer()
+        .text_size(look.text(-1.))
+        .when(on, |d| d.bg(look.c(accent).opacity(0.18)).text_color(look.c(accent)))
+        .when(!on, |d| d.text_color(look.c(ui.text_muted)).hover(|d| d.bg(look.c(ui.hover_bg))))
+        // Not a window drag: the bar's mouse-down starts one.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(label.into())
+}
+
+impl Workspace {
+    /// Refresh the plan usage now and every 5 minutes while `[ui] plan_usage`
+    /// is on. `claude -p /usage` costs no tokens and takes under a second.
+    pub(super) fn poll_usage(&mut self, cx: &mut Context<Self>) {
+        self.usage_poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let text = cx.background_executor().spawn(async { read_usage() }).await;
+                if this.update(cx, |ws, cx| {
+                    ws.usage = Some(text.unwrap_or_else(|| "Usage unavailable".into()));
+                    cx.notify();
+                }).is_err() {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_secs(300)).await;
+            }
+        }));
+    }
+}
+
+/// `/usage` from the Claude Code CLI, as a short readout.
+fn read_usage() -> Option<String> {
+    usage_readout(&usage_text()?)
+}
+
+/// `/usage`'s text, as the Claude Code CLI prints it (also read for "Start when usage resets").
+pub(super) fn usage_text() -> Option<String> {
+    let claude = qur_agents::which("claude")?;
+    // A neutral folder, so the call doesn't land in a project's session list.
+    let out = std::process::Command::new(claude)
+        .args(["-p", "/usage", "--output-format", "json"])
+        .current_dir(std::env::temp_dir())
+        .env("PATH", qur_agents::login_path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    Some(v.get("result")?.as_str()?.to_string())
+}
+
+/// "Current session: 9% used · resets Dec 6 at 5:30pm (…)" and "Current week
+/// (all models): 17% used · …" → "9% · resets 5:30pm · week 17%".
+/// shortcut: parses /usage's human text, which can change between Claude Code versions; switch to a JSON source if one appears.
+fn usage_readout(text: &str) -> Option<String> {
+    let line = |prefix: &str| text.lines().find_map(|l| l.trim().strip_prefix(prefix).map(str::trim));
+    let pct = |l: &str| l.split_once('%').map(|(p, _)| format!("{}%", p.trim()));
+    let session = line("Current session:")?;
+    let reset = session.split_once("resets ").map(|(_, r)| {
+        let r = r.split(" (").next().unwrap_or(r);
+        r.rsplit_once(" at ").map_or(r, |(_, t)| t).to_string()
+    });
+    let mut out = pct(session)?;
+    if let Some(r) = reset {
+        out += &format!(" · resets {r}");
+    }
+    if let Some(w) = line("Current week (all models):").and_then(pct) {
+        out += &format!(" · week {w}");
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::usage_readout;
+
+    #[test]
+    fn reads_usage_text() {
+        let t = "You are currently using your subscription\n\nCurrent session: 9% used · resets Dec 6 at 5:30pm (Asia/Manila)\nCurrent week (all models): 17% used · resets Dec 7 at 4am (Asia/Manila)\n";
+        assert_eq!(usage_readout(t).as_deref(), Some("9% · resets 5:30pm · week 17%"));
+        assert_eq!(usage_readout("Current session: 0% used").as_deref(), Some("0%"));
+        assert_eq!(usage_readout("API key, no plan"), None);
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub(super) fn set_traffic_lights_hidden(window: &Window, hidden: bool) {
     use objc2::msg_send;

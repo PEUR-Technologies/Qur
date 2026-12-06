@@ -403,6 +403,15 @@ impl Workspace {
         self.flash(if on { "Bell on: a ringing terminal flashes, and the Dock icon bounces" } else { "Bell off" }, cx);
     }
 
+    pub(super) fn toggle_terminal_rounded(&mut self, _: &qur::TerminalRounded, window: &mut Window, cx: &mut Context<Self>) {
+        let on = !self.config.terminal.rounded;
+        self.write_setting(false, "terminal.rounded", Some(Value::Bool(on)), cx);
+        self.reload_settings(window, cx);
+        self.broadcast_reload(cx);
+        self.sync_menus(cx);
+        self.flash(if on { "Terminal panes have rounded corners ([terminal] radius)" } else { "Terminal panes have square corners" }, cx);
+    }
+
     /// Drag on a Gaps slider (0 gap, 1 corner radius). Moving the gap
     /// slider turns gaps on, and the radius slider rounded corners.
     fn gap_slide_to(&mut self, which: usize, x: Pixels, window: &mut Window, cx: &mut Context<Self>) {
@@ -521,7 +530,7 @@ impl Workspace {
             )),
             Overlay::Transparency { project_scope } => Some(self.transparency_popover(*project_scope, look, cx)),
             Overlay::Gaps => Some(self.gaps_popover(look, cx)),
-            Overlay::NewTask { input, agent, plan, open } => {
+            Overlay::NewTask { input, agent, plan, open, wait } => {
                 let agents = self.roster.agents.clone();
                 let chosen = *agent;
                 let open = *open;
@@ -542,6 +551,30 @@ impl Workspace {
                         .when(on, |d| d.bg(look.c(ui.active_bg)))
                         .child(if on { "✓ Plan first" } else { "Plan first" })
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_plan_first(cx)))
+                });
+                // Start when usage resets (decision 76): Claude agents only, as it's the Claude plan's reset.
+                let wait_chip = agents.get(chosen).filter(|a| a.command.contains("claude")).map(|_| {
+                    let on = wait.is_some();
+                    let label = match wait {
+                        Some(Some(at)) => format!("✓ Start at {}", super::waiting::clock(*at)),
+                        Some(None) => "Reading reset time…".to_string(),
+                        None => "Start when usage resets".to_string(),
+                    };
+                    div()
+                        .id("wait-reset")
+                        .relative()
+                        .px(look.z(8.))
+                        .py(look.z(2.))
+                        .rounded(look.z(4.))
+                        .cursor_pointer()
+                        .text_size(look.text(-1.))
+                        .border_1()
+                        .border_color(look.c(if on { ui.border_strong } else { ui.border }))
+                        .text_color(look.c(if on { ui.text } else { ui.text_muted }))
+                        .when(on, |d| d.bg(look.c(ui.active_bg)))
+                        .child(label)
+                        .children(crate::script::mark(|| "wait-reset".to_string()))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_wait_reset(cx)))
                 });
                 let rows: Vec<_> = agents
                     .iter()
@@ -657,6 +690,7 @@ impl Workspace {
                                         .gap(look.z(6.))
                                         .child(div().font_weight(gpui::FontWeight::MEDIUM).child("New agent task"))
                                         .child(div().flex_1())
+                                        .children(wait_chip)
                                         .children(plan_chip)
                                         .child(dropdown),
                                 )

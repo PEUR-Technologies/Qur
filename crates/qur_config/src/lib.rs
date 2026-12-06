@@ -127,6 +127,10 @@ pub struct TerminalConfig {
     pub secure_input: bool,
     /// The bell (BEL) flashes the pane and bounces the Dock icon.
     pub bell: bool,
+    /// Round the corners of terminal panes (split or tiled), gaps or not.
+    pub rounded: bool,
+    /// Their corner radius in points before zoom (`0..=MAX_RADIUS`).
+    pub radius: f32,
 }
 
 pub const DEFAULT_SCROLLBACK: usize = 5000;
@@ -159,6 +163,8 @@ impl Default for TerminalConfig {
             text_align: "left".into(),
             secure_input: false,
             bell: true,
+            rounded: true,
+            radius: 6.0,
         }
     }
 }
@@ -213,8 +219,10 @@ pub struct UiConfig {
     /// Which of the theme's six accents comes first (agents take them in
     /// order from here): 0 = the theme's own first (Qur's orange).
     pub accent: usize,
-    /// Show the Keep Awake switch at the top of the sidebar.
+    /// Show the Keep Awake button in the top bar, beside the traffic lights.
     pub keep_awake: bool,
+    /// Show your Claude plan usage (session and week) in the top bar.
+    pub plan_usage: bool,
     /// Zen mode: hide the top bar and traffic lights until the mouse
     /// reaches the top edge of the window.
     pub zen: bool,
@@ -308,6 +316,7 @@ impl Default for UiConfig {
             zoom: 1.0,
             accent: 0,
             keep_awake: true,
+            plan_usage: false,
             zen: true,
             traffic_lights: "auto".into(),
             accent_hue: 0.0,
@@ -358,6 +367,7 @@ impl Config {
         self.editor.tab_width = self.editor.tab_width.clamp(1, 16);
         let t = &mut self.terminal;
         t.scrollback = t.scrollback.min(MAX_SCROLLBACK);
+        t.radius = if t.radius.is_finite() { t.radius.clamp(0.0, MAX_RADIUS) } else { 6.0 };
         let clamp = |v: f32, lo: f32, hi: f32, def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
         t.font_size = if t.font_size == 0.0 { 0.0 } else { clamp(t.font_size, 6.0, 72.0, 0.0) };
         t.line_height = clamp(t.line_height, 0.8, 3.0, 1.3);

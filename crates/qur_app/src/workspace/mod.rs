@@ -32,6 +32,7 @@ mod term_turns;
 mod top_bar;
 mod turns;
 mod viewer;
+mod waiting;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -201,7 +202,8 @@ enum Overlay {
     Gaps,
     /// `plan`: start the task in the agent's plan mode (Plan first).
     /// `open`: the agent dropdown is showing.
-    NewTask { input: Entity<PromptInput>, agent: usize, plan: bool, open: bool },
+    /// `wait`: "Start when usage resets" is on; `Some(None)` while the reset time is read.
+    NewTask { input: Entity<PromptInput>, agent: usize, plan: bool, open: bool, wait: Option<Option<u64>> },
     /// Review Agent's Work… / Plan…: the reviewer (agent and model) for
     /// task `task`, and an optional instruction line.
     Review { input: Entity<TextInput>, task: String, subject: Subject, choices: Vec<review::Choice>, chosen: usize, touched: bool },
@@ -275,6 +277,13 @@ pub struct Workspace {
     /// `caffeinate` while Keep Awake is on (agents keep working with the lid
     /// open and the screen idle). It watches Qur's pid, so it ends with Qur.
     caffeinate: Option<std::process::Child>,
+    /// `[ui] plan_usage`: the last `/usage` readout, and the poll refreshing it.
+    usage: Option<String>,
+    usage_poll: Option<Task<()>>,
+    /// New Agent Tasks waiting for the plan's reset (`waiting.rs`), and
+    /// whether the loop that starts them is running.
+    waiting: Vec<qur_agents::WaitingTask>,
+    waiting_watched: bool,
     /// FILES is the one collapsible section in the left column.
     files_open: bool,
     resizing: bool,
@@ -441,6 +450,10 @@ impl Workspace {
             sidebar_shown: false,
             sidebar_since: Instant::now().checked_sub(ZEN_SLIDE).unwrap_or_else(Instant::now),
             caffeinate: None,
+            usage: None,
+            usage_poll: None,
+            waiting: Vec::new(),
+            waiting_watched: false,
             files_open: true,
             resizing: false,
             overlay: None,
@@ -485,6 +498,9 @@ impl Workspace {
         crate::mark("look_applied");
         if !home {
             ws.restore_tasks(window, cx);
+        }
+        if ws.config.ui.plan_usage {
+            ws.poll_usage(cx);
         }
         // Something must hold focus, or shortcuts have nowhere to go.
         window.focus(&ws.focus, cx);
@@ -560,10 +576,12 @@ impl Workspace {
             plan: self.plan_state(cx),
             vim: self.config.keys.vim,
             keep_awake: self.config.ui.keep_awake,
+            plan_usage: self.config.ui.plan_usage,
             zen: self.config.ui.zen,
             gaps: self.config.ui.gaps,
             secure_input: self.config.terminal.secure_input,
             bell: self.config.terminal.bell,
+            rounded_terminals: self.config.terminal.rounded,
             keymap: commands::keymap_generation(),
         }
     }
@@ -863,6 +881,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_gaps))
             .on_action(cx.listener(Self::toggle_secure_input))
             .on_action(cx.listener(Self::toggle_bell))
+            .on_action(cx.listener(Self::toggle_terminal_rounded))
+            .on_action(cx.listener(Self::toggle_plan_usage))
             .on_action(cx.listener(Self::new_terminal))
             .on_action(cx.listener(Self::close_terminal))
             .on_action(cx.listener(Self::tile_terminal))
