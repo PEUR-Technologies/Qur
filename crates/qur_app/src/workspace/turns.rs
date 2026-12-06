@@ -74,8 +74,8 @@ impl Workspace {
     }
 
     /// Review Agent's Work… / Plan…: a small picker for the reviewer (agent
-    /// and model) and an optional instruction. Up/Down or Tab change the
-    /// reviewer, Enter starts it.
+    /// and model), its role and an optional instruction. Up/Down change the
+    /// reviewer, Tab the role, Enter starts it.
     fn open_review_picker(&mut self, subject: Subject, window: &mut Window, cx: &mut Context<Self>) {
         let Some(a) = self.selected_agent() else {
             let msg = match self.selected {
@@ -95,6 +95,7 @@ impl Workspace {
         if choices.is_empty() {
             return self.flash("No structured agent is installed to review with (Qur > Setup…)", cx);
         }
+        let mut roles = review::roles(&self.config.review.roles);
         // Dev/test: QUR_DEBUG_REVIEW="<agent id>[:<model>][|instruction]" starts
         // it without the picker (model: part of its name, e.g. "haiku").
         if let Ok(spec) = std::env::var("QUR_DEBUG_REVIEW") {
@@ -108,20 +109,26 @@ impl Workspace {
             println!("REVIEW choices {:?}", choices.iter().map(|c| c.label(&self.roster.agents)).collect::<Vec<_>>());
             let pick = choices.iter().position(fits).unwrap_or(0);
             let choice = choices[pick].clone();
-            return self.start_review(&id, choice, subject, instruction.to_string(), window, cx);
+            return self.start_review(&id, choice, subject, roles.swap_remove(0), instruction.to_string(), window, cx);
         }
         self.close_overlays(window, cx);
         self.prev_focus = window.focused(cx);
         let input = cx.new(|cx| TextInput::new("Optional: what should the reviewer look at?", cx));
         let sub = cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| match ev {
             InputEvent::Confirm { .. } => {
-                let Some(Overlay::Review { task, subject, choices, chosen, .. }) = this.overlay.take() else { return };
+                let Some(Overlay::Review { task, subject, choices, chosen, mut roles, role, .. }) = this.overlay.take() else { return };
                 let instruction = input.read(cx).text.clone();
                 this.prev_focus = None;
-                this.start_review(&task, choices[chosen].clone(), subject, instruction, window, cx);
+                this.start_review(&task, choices[chosen].clone(), subject, roles.swap_remove(role), instruction, window, cx);
             }
             InputEvent::Cancel => this.close_overlays(window, cx),
-            InputEvent::Up | InputEvent::Down | InputEvent::Tab => {
+            InputEvent::Tab => {
+                if let Some(Overlay::Review { roles, role, .. }) = &mut this.overlay {
+                    *role = (*role + 1) % roles.len();
+                    cx.notify();
+                }
+            }
+            InputEvent::Up | InputEvent::Down => {
                 if let Some(Overlay::Review { choices, chosen, touched, .. }) = &mut this.overlay {
                     let n = choices.len();
                     *chosen = if matches!(ev, InputEvent::Up) { (*chosen + n - 1) % n } else { (*chosen + 1) % n };
@@ -169,19 +176,20 @@ impl Workspace {
         }
         let f = input.read(cx).focus.clone();
         window.focus(&f, cx);
-        self.overlay = Some(Overlay::Review { input, task: id, subject, choices, chosen, touched: false });
+        self.overlay = Some(Overlay::Review { input, task: id, subject, choices, chosen, touched: false, roles, role: 0 });
         cx.notify();
     }
 
     /// Start the reviewer and show it.
-    fn start_review(&mut self, id: &str, choice: review::Choice, subject: Subject, instruction: String, window: &mut Window, cx: &mut Context<Self>) {
+    #[allow(clippy::too_many_arguments)]
+    fn start_review(&mut self, id: &str, choice: review::Choice, subject: Subject, role: (String, String), instruction: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(a) = self.agent(id).cloned() else { return };
         let Some(def) = self.roster.agents.get(choice.agent).cloned() else { return };
-        let label = choice.label(&self.roster.agents);
+        let label = format!("{} with {}", role.0, choice.label(&self.roster.agents));
         self.select(Some(Selected::Agent(id.to_string())), window, cx);
-        a.update(cx, |a, cx| a.start_review(def, choice.model, subject, instruction, window, cx));
+        a.update(cx, |a, cx| a.start_review(def, choice.model, subject, role, instruction, window, cx));
         Docks::update(cx, dock::Kind::Acp, |d| d.activate(dock::Panel::Session));
-        self.flash(format!("Reviewing with {label}: read-only (Qur denies its edits and commands)"), cx);
+        self.flash(format!("{label}: read-only (Qur denies its edits and commands)"), cx);
     }
 
     fn no_turn_message(&mut self, cx: &mut Context<Self>) {

@@ -251,6 +251,9 @@ pub struct ReviewLink {
     pub model_name: Option<String>,
     /// "work" or "plan".
     pub subject: String,
+    /// The reviewer role ("Security check"); None: the general second opinion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     /// Unix seconds.
@@ -433,6 +436,7 @@ mod tests {
                 model: Some("gpt-5.5/high".into()),
                 model_name: Some("gpt-5.5 (high)".into()),
                 subject: "work".into(),
+                role: Some("Security check".into()),
                 session_id: Some("r1".into()),
                 created: 2,
             }),

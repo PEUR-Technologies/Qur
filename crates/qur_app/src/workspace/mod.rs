@@ -203,8 +203,9 @@ enum Overlay {
     /// `open`: the agent dropdown is showing.
     NewTask { input: Entity<PromptInput>, agent: usize, plan: bool, open: bool },
     /// Review Agent's Work… / Plan…: the reviewer (agent and model) for
-    /// task `task`, and an optional instruction line.
-    Review { input: Entity<TextInput>, task: String, subject: Subject, choices: Vec<review::Choice>, chosen: usize, touched: bool },
+    /// task `task`, its role (`review::roles`, picked with Tab), and an
+    /// optional instruction line.
+    Review { input: Entity<TextInput>, task: String, subject: Subject, choices: Vec<review::Choice>, chosen: usize, touched: bool, roles: Vec<(String, String)>, role: usize },
     /// Agent > Clean Up Worktrees…: what Qur's worktrees take, and removing leftovers.
     Cleanup(cleanup::Cleanup),
 }
