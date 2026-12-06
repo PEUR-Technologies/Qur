@@ -214,7 +214,22 @@ impl Workspace {
         self.flash(if on { "Vim mode on (Esc for normal mode)" } else { "Vim mode off" }, cx);
     }
 
-    /// View > Show Keep Awake in Sidebar, saved as `[ui] keep_awake`.
+    /// The Usage button / View > Show Claude Plan Usage, saved as `[ui] plan_usage`.
+    pub(super) fn toggle_plan_usage(&mut self, _: &qur::PlanUsage, window: &mut Window, cx: &mut Context<Self>) {
+        let on = !self.config.ui.plan_usage;
+        self.write_setting(false, "ui.plan_usage", Some(Value::Bool(on)), cx);
+        self.reload_settings(window, cx);
+        self.broadcast_reload(cx);
+        self.sync_menus(cx);
+        if on {
+            self.poll_usage(cx);
+        } else {
+            self.usage_poll = None;
+            self.usage = None;
+        }
+    }
+
+    /// View > Show Keep Awake in Top Bar, saved as `[ui] keep_awake`.
     pub(super) fn toggle_keep_awake(&mut self, _: &qur::ShowKeepAwake, window: &mut Window, cx: &mut Context<Self>) {
         let on = !self.config.ui.keep_awake;
         self.write_setting(false, "ui.keep_awake", Some(Value::Bool(on)), cx);
@@ -497,6 +512,8 @@ const CONFIG_TEMPLATE: &str = r#"# Qur settings. Saved changes apply right away.
 # scroll_multiplier = 1.0
 # focus_follows_mouse = true  # moving the pointer onto a split pane focuses it
 # bell = true               # a ringing terminal flashes, and the Dock icon bounces
+# rounded = true            # round the corners of split and tiled panes
+# radius = 6.0              # their corner radius, 0 to 16
 # secure_input = false       # Secure Keyboard Entry: other apps can't read what you type
 # shell = ""                # "" = your login shell; e.g. "nu" for Nushell's tables
 # text_align = "left"       # or "right": shell output grows from the right edge

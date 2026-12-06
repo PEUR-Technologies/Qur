@@ -251,6 +251,9 @@ pub struct ReviewLink {
     pub model_name: Option<String>,
     /// "work" or "plan".
     pub subject: String,
+    /// The reviewer role ("Security check"); None: the general second opinion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     /// Unix seconds.
@@ -323,6 +326,25 @@ pub struct QueuedMessage {
 pub struct TaskStore {
     #[serde(default, rename = "task")]
     pub tasks: Vec<TaskRecord>,
+    /// New Agent Tasks waiting for the Claude plan's session limit to reset
+    /// (decision 76). No worktree yet: that's made when one starts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<WaitingTask>,
+}
+
+/// A New Agent Task lined up for "Start when usage resets".
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WaitingTask {
+    pub id: String,
+    /// Roster id of the agent to start.
+    pub agent: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan: bool,
+    /// Unix seconds: the reset plus a minute of slack.
+    pub at: u64,
 }
 
 pub fn tasks_path(project_id: &str) -> PathBuf {
@@ -433,6 +455,7 @@ mod tests {
                 model: Some("gpt-5.5/high".into()),
                 model_name: Some("gpt-5.5 (high)".into()),
                 subject: "work".into(),
+                role: Some("Security check".into()),
                 session_id: Some("r1".into()),
                 created: 2,
             }),

@@ -598,10 +598,6 @@ impl AgentTask {
         self.full_chat().0.into_iter().filter_map(|c| if let ChatItem::User(t) = c { Some(t) } else { None }).collect()
     }
 
-    pub fn set_error(&mut self, msg: String, cx: &mut Context<Self>) {
-        self.set_status(Status::Error(msg), cx);
-    }
-
     /// One line for the sidebar: the agent's latest words.
     pub fn last_line(&self) -> Option<String> {
         self.chat.iter().rev().find_map(|c| match c {

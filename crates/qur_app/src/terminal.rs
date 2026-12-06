@@ -118,8 +118,12 @@ const BELL_FLASH: Duration = Duration::from_millis(150);
 /// The program rang the bell (BEL) since the reader last looked.
 type BellCell = Arc<std::sync::atomic::AtomicBool>;
 
+/// Text the program copied (OSC 52), e.g. a yank in vim or tmux over ssh,
+/// for the reader to put on the Mac clipboard.
+type ClipCell = Arc<std::sync::Mutex<Option<String>>>;
+
 #[derive(Clone)]
-pub struct Listener(UnboundedSender<()>, TitleCell, Reply, ColorsCell, BellCell);
+pub struct Listener(UnboundedSender<()>, TitleCell, Reply, ColorsCell, BellCell, ClipCell);
 
 impl Listener {
     fn reply(&self, text: String) {
@@ -159,9 +163,12 @@ impl EventListener for Listener {
                 }
             }
             TermEvent::Bell => self.4.store(true, std::sync::atomic::Ordering::Relaxed),
+            // Clipboard and primary selection both land on the Mac clipboard.
+            TermEvent::ClipboardStore(_, text) => *self.5.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.clone()),
+            // ClipboardLoad stays unanswered: any program (or `cat` of a file) could read the clipboard.
             _ => {}
         }
-        if matches!(ev, TermEvent::Wakeup | TermEvent::ChildExit(_) | TermEvent::Exit | TermEvent::Title(_) | TermEvent::ResetTitle | TermEvent::Bell) {
+        if matches!(ev, TermEvent::Wakeup | TermEvent::ChildExit(_) | TermEvent::Exit | TermEvent::Title(_) | TermEvent::ResetTitle | TermEvent::Bell | TermEvent::ClipboardStore(..)) {
             let _ = self.0.unbounded_send(());
         }
     }
@@ -198,7 +205,7 @@ pub struct Session {
     pub label: String,
     /// The label was typed by you (Rename), so it isn't replaced by what's running.
     pub renamed: bool,
-    /// Where it started (resolves relative paths on Cmd-click).
+    /// Where it started (relative paths on Cmd-click when `folder` is unknown).
     pub cwd: PathBuf,
     term: Arc<FairMutex<Term<Listener>>>,
     sender: EventLoopSender,
@@ -210,6 +217,8 @@ pub struct Session {
     in_escape: bool,
     pub first_line: Option<String>,
     title: TitleCell,
+    /// The folder the shell announced (OSC 7); see `folder`.
+    osc7: images::CwdCell,
     /// The selection you made, with the scrollback size at the time. Programs
     /// that redraw (Claude Code's spinner and prompt box) erase lines, which
     /// drops the terminal's selection; it's put back from here.
@@ -229,7 +238,7 @@ pub fn shell() -> String {
     std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into())
 }
 
-type Spawned = (Arc<FairMutex<Term<Listener>>>, EventLoopSender, i32, futures::channel::mpsc::UnboundedReceiver<()>);
+type Spawned = (Arc<FairMutex<Term<Listener>>>, EventLoopSender, i32, futures::channel::mpsc::UnboundedReceiver<()>, images::CwdCell);
 
 /// `[terminal]` and the colors it and its theme file give. Scrollback and the
 /// cursor style apply to terminals opened from then on; the rest at once.
@@ -371,10 +380,35 @@ fn term_config() -> TermConfig {
     }
 }
 
-fn spawn_pty(cwd: &Path, run: Option<&str>, id: usize, title: TitleCell, colors: ColorsCell, bell: BellCell, geo: images::GeoCell) -> std::io::Result<Spawned> {
+/// zsh reads `$ZDOTDIR/.zshenv` first: this one puts the user's ZDOTDIR back
+/// (so their .zprofile, .zshrc and history load as always), sources their
+/// .zshenv, then wraps the prompt in OSC 133 marks. The hooks go last on the
+/// first prompt, after any theme's, so a theme rebuilding PS1 keeps them.
+const ZSH_SHIM: &str = r#"# Written by Qur on every new shell; edits are lost.
+if [[ -n $QUR_ZDOTDIR ]]; then ZDOTDIR=$QUR_ZDOTDIR; else unset ZDOTDIR; fi
+unset QUR_ZDOTDIR
+[[ -f ${ZDOTDIR:-$HOME}/.zshenv ]] && builtin source ${ZDOTDIR:-$HOME}/.zshenv
+_qur_precmd() {
+  local s=$?
+  (( _qur_ran )) && print -n "\e]133;D;$s\a"
+  _qur_ran=0
+  print -n "\e]7;file://${HOST}${PWD}\a"
+  [[ $PS1 == *133\;A* ]] || PS1=$'%{\e]133;A\a%}'$PS1$'%{\e]133;B\a%}'
+}
+_qur_preexec() { _qur_ran=1; print -n "\e]133;C\a"; }
+_qur_init() {
+  precmd_functions=(${precmd_functions:#_qur_init} _qur_precmd)
+  preexec_functions+=(_qur_preexec)
+  _qur_precmd
+}
+precmd_functions+=(_qur_init)
+"#;
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_pty(cwd: &Path, run: Option<&str>, id: usize, title: TitleCell, colors: ColorsCell, bell: BellCell, clip: ClipCell, geo: images::GeoCell) -> std::io::Result<Spawned> {
     let (tx, rx) = unbounded();
     let reply = Reply::default();
-    let listener = Listener(tx, title, reply.clone(), colors, bell);
+    let listener = Listener(tx, title, reply.clone(), colors, bell, clip);
     let (cols, lines) = (100, 12);
     // `env -u` strips vendor API keys so the CLIs use their own logins.
     // `[terminal] shell` for plain shells; an agent's command is written for $SHELL.
@@ -383,6 +417,7 @@ fn spawn_pty(cwd: &Path, run: Option<&str>, id: usize, title: TitleCell, colors:
         _ => shell(),
     };
     let plain = run.is_none() && program == shell();
+    let zsh = Path::new(&program).file_name().is_some_and(|f| f == "zsh");
     let mut args = vec!["-u".into(), "ANTHROPIC_API_KEY".into(), "-u".into(), "OPENAI_API_KEY".into(), program, "-l".into()];
     if let Some(cmd) = run {
         // The shell stays open after the agent exits.
@@ -403,6 +438,16 @@ fn spawn_pty(cwd: &Path, run: Option<&str>, id: usize, title: TitleCell, colors:
     if !plain {
         env.insert("PATH".into(), qur_agents::login_path().into());
     }
+    if run.is_none() && zsh {
+        // Prompt marks (OSC 133) for Cmd+Up/Down. Without the shim the shell just has none.
+        let dir = qur_config::qur_home().join("zsh");
+        if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(".zshenv"), ZSH_SHIM)).is_ok() {
+            if let Some(z) = std::env::var_os("ZDOTDIR") {
+                env.insert("QUR_ZDOTDIR".into(), z.to_string_lossy().into_owned());
+            }
+            env.insert("ZDOTDIR".into(), dir.to_string_lossy().into_owned());
+        }
+    }
     let opts = tty::Options {
         shell: Some(tty::Shell::new("/usr/bin/env".into(), args)),
         working_directory: Some(cwd.to_path_buf()),
@@ -412,12 +457,13 @@ fn spawn_pty(cwd: &Path, run: Option<&str>, id: usize, title: TitleCell, colors:
     let term = Arc::new(FairMutex::new(Term::new(term_config(), &Dims { cols, lines }, listener.clone())));
     let pty = tty::new(&opts, WindowSize { num_lines: lines as u16, num_cols: cols as u16, cell_width: 8, cell_height: 16 }, id as u64)?;
     let pid = pty.child().id() as i32;
-    let pty = images::ImgPty::new(pty, geo)?;
+    let osc7 = images::CwdCell::default();
+    let pty = images::ImgPty::new(pty, geo, osc7.clone())?;
     let ev = EventLoop::new(term.clone(), listener, pty, false, false)?;
     let sender = ev.channel();
     *reply.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender.clone());
     ev.spawn();
-    Ok((term, sender, pid, rx))
+    Ok((term, sender, pid, rx, osc7))
 }
 
 /// `kept` (a selection and the scrollback size when it was taken) as the
@@ -435,6 +481,28 @@ fn restore_selection<T: EventListener>(t: &mut Term<T>, (sel, hist): (Selection,
         }
     };
     sel.map(|s| (s, now))
+}
+
+/// Lines where a prompt starts (cells tagged by `images::mark`), oldest first.
+/// The tags live in the grid, so these stay right through scrolling and reflow.
+fn prompt_lines<T>(t: &Term<T>) -> Vec<i32> {
+    let (mut out, mut last) = (Vec::new(), None);
+    for l in -(t.history_size() as i32)..t.screen_lines() as i32 {
+        let row = &t.grid()[Line(l)];
+        let n = (0..t.columns()).find_map(|c| row[Column(c)].hyperlink().and_then(|h| images::mark_tag(h.uri())));
+        if n.is_some() {
+            if n != last {
+                out.push(l);
+            }
+            last = n;
+        }
+    }
+    out
+}
+
+/// The prompt line before (`up`) or after the top line `top`.
+fn prompt_jump(marks: &[i32], top: i32, up: bool) -> Option<i32> {
+    if up { marks.iter().rev().find(|&&l| l < top) } else { marks.iter().find(|&&l| l > top) }.copied()
 }
 
 /// Every process in the session the PTY child leads (setsid: sid == child pid).
@@ -477,6 +545,15 @@ impl Session {
             kill_session(pid, Duration::from_millis(300));
         } else {
             std::thread::spawn(move || kill_session(pid, Duration::from_secs(2)));
+        }
+    }
+
+    /// The folder the shell is in now: what it last announced (OSC 7) when
+    /// that's a folder on this Mac, else what macOS says of the shell process.
+    pub fn folder(&self) -> Option<PathBuf> {
+        match self.osc7.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            Some((dir, true)) if dir.is_dir() => Some(dir),
+            _ => cwd_of(self.pid),
         }
     }
 
@@ -926,8 +1003,9 @@ impl TerminalPanel {
         };
         let title = TitleCell::default();
         let bell = BellCell::default();
+        let clip = ClipCell::default();
         let geo = images::geo_cell();
-        let (term, sender, pid, mut rx) = match spawn_pty(cwd, run.as_deref(), id, title.clone(), self.colors.clone(), bell.clone(), geo.clone()) {
+        let (term, sender, pid, mut rx, osc7) = match spawn_pty(cwd, run.as_deref(), id, title.clone(), self.colors.clone(), bell.clone(), clip.clone(), geo.clone()) {
             Ok(x) => x,
             Err(e) => {
                 self.message = Some(format!("terminal failed: {e}"));
@@ -946,6 +1024,9 @@ impl TerminalPanel {
                         p.sessions[ix].last_output = Some(Instant::now());
                         if bell.swap(false, std::sync::atomic::Ordering::Relaxed) {
                             p.ring(ix, cx);
+                        }
+                        if let Some(text) = clip.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
                         }
                         if p.shown().contains(&id) {
                             cx.notify();
@@ -981,6 +1062,7 @@ impl TerminalPanel {
             zoom: 0.,
             bell_at: None,
             geo,
+            osc7,
             _reader: reader,
         });
         self.active = self.sessions.len() - 1;
@@ -1486,6 +1568,28 @@ impl TerminalPanel {
         }
         cx.notify();
     }
+    fn prev_prompt(&mut self, _: &ta::PrevPrompt, _: &mut Window, cx: &mut Context<Self>) {
+        self.jump_prompt(true, cx)
+    }
+    fn next_prompt(&mut self, _: &ta::NextPrompt, _: &mut Window, cx: &mut Context<Self>) {
+        self.jump_prompt(false, cx)
+    }
+    /// Scroll the previous / next prompt to the top; past the last one, to the bottom.
+    fn jump_prompt(&mut self, up: bool, cx: &mut Context<Self>) {
+        let Some(s) = self.sessions.get(self.active) else { return };
+        let mut t = s.term.lock();
+        let off = t.grid().display_offset() as i32;
+        match prompt_jump(&prompt_lines(&t), -off, up) {
+            Some(l) => {
+                let target = (-l).clamp(0, t.history_size() as i32);
+                t.scroll_display(Scroll::Delta(target - off));
+            }
+            None if !up => t.scroll_display(Scroll::Bottom),
+            None => {}
+        }
+        drop(t);
+        cx.notify();
+    }
     fn line_start(&mut self, _: &ta::SendLineStart, _: &mut Window, cx: &mut Context<Self>) {
         self.write_active(vec![0x01], cx)
     }
@@ -1643,7 +1747,7 @@ impl TerminalPanel {
         let ev = match link_at(&text, col).and_then(|tok| classify_link(&tok)) {
             Some(Link::Url(u)) => PanelEvent::OpenUrl(u),
             Some(Link::Path(p, at)) => {
-                let path = if Path::new(&p).is_absolute() { PathBuf::from(&p) } else { s.cwd.join(&p) };
+                let path = if Path::new(&p).is_absolute() { PathBuf::from(&p) } else { s.folder().unwrap_or_else(|| s.cwd.clone()).join(&p) };
                 if !path.is_file() {
                     return false;
                 }
@@ -1789,7 +1893,8 @@ impl TerminalPanel {
         }
         drop(t);
         self.sessions[ix].remember_selection();
-        if (pos.y < b.top() || pos.y > b.bottom()) && self.drag_scroll.is_none() {
+        let (top, bottom) = self.drag_edges(b);
+        if (pos.y < top || pos.y > bottom) && self.drag_scroll.is_none() {
             let bg = cx.background_executor().clone();
             self.drag_scroll = Some(cx.spawn(async move |this, cx| {
                 loop {
@@ -1803,6 +1908,13 @@ impl TerminalPanel {
         cx.notify();
     }
 
+    /// Where drag-scrolling starts: half a line inside the pane, so a pane at
+    /// the window's edge (Zen, full screen) still scrolls without leaving the window.
+    fn drag_edges(&self, b: Bounds<Pixels>) -> (Pixels, Pixels) {
+        let band = self.active_cell().1 * 0.5;
+        (b.top() + band, b.bottom() - band)
+    }
+
     /// One tick of drag-scrolling: faster the farther the pointer is past the edge.
     fn drag_scroll_step(&mut self, cx: &mut Context<Self>) -> bool {
         let b = self.sessions.get(self.active).and_then(|s| self.pane_bounds.get(&s.id)).copied();
@@ -1811,10 +1923,11 @@ impl TerminalPanel {
             return false;
         };
         let lh = self.active_cell().1;
-        let lines = if pos.y < b.top() {
-            1 + ((b.top() - pos.y) / lh) as i32
-        } else if pos.y > b.bottom() {
-            -(1 + ((pos.y - b.bottom()) / lh) as i32)
+        let (top, bottom) = self.drag_edges(b);
+        let lines = if pos.y < top {
+            1 + ((top - pos.y) / lh) as i32
+        } else if pos.y > bottom {
+            -(1 + ((pos.y - bottom) / lh) as i32)
         } else {
             self.drag_scroll = None;
             return false;
@@ -2344,6 +2457,8 @@ impl Render for TerminalPanel {
             .on_action(cx.listener(Self::line_end))
             .on_action(cx.listener(Self::kill_line))
             .on_action(cx.listener(Self::back_tab))
+            .on_action(cx.listener(Self::prev_prompt))
+            .on_action(cx.listener(Self::next_prompt))
             .on_action(cx.listener(Self::copy_action))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::select_all))
@@ -2460,6 +2575,7 @@ impl TerminalPanel {
                 let tiled = look.tiles.is_some() && self.standalone.get();
                 // With window gaps every pane is a tile with its own background.
                 let d = if tiled { look.tile(div(), ui.panel_bg) } else { div() };
+                let radius = if opts().cfg.rounded { look.z(opts().cfg.radius) } else { px(0.) };
                 let edge = if on {
                     look.c(look.theme.accents[0].base)
                 } else if !tiled || look.tiles.is_some_and(|t| t.border) {
@@ -2516,7 +2632,7 @@ impl TerminalPanel {
                     .py(look.z(4.))
                     // Tiling-WM look: each pane its own rounded box, the
                     // focused one outlined in the accent.
-                    .when(split && !tiled, |d| d.rounded(look.z(6.)))
+                    .when(split || tiled, |d| d.rounded(radius))
                     .when(split || tiled && look.tiles.is_some_and(|t| t.border), |d| d.border_1().border_color(edge))
                     .child(GridElement { panel: cx.entity(), id })
                     .children(grip)
@@ -2882,7 +2998,7 @@ mod tests {
         let light = themes.iter().find(|t| t.appearance == qur_theme::Appearance::Light).expect("a light theme").terminal.clone();
         let dark = themes.iter().find(|t| t.appearance == qur_theme::Appearance::Dark).expect("a dark theme").terminal.clone();
         assert_ne!(rgb(light.background), rgb(dark.background));
-        let listener = |colors: &ColorsCell| Listener(unbounded().0, TitleCell::default(), Reply::default(), colors.clone(), BellCell::default());
+        let listener = |colors: &ColorsCell| Listener(unbounded().0, TitleCell::default(), Reply::default(), colors.clone(), BellCell::default(), ClipCell::default());
         let (a, b) = (ColorsCell::default(), ColorsCell::default());
         let (la, lb) = (listener(&a), listener(&b));
         // Nothing to answer before the panel has its window's colors.
@@ -2897,6 +3013,21 @@ mod tests {
         assert_eq!(lb.color_answer(256).map(hex), Some(rgb(dark.foreground)));
         assert_eq!(la.color_answer(1).map(hex), Some(indexed(1, &light)));
         assert_eq!(lb.color_answer(1).map(hex), Some(indexed(1, &dark)));
+    }
+
+    #[test]
+    fn osc52_copy_is_stored_and_paste_is_not_answered() {
+        let (tx, mut rx) = unbounded();
+        let clip = ClipCell::default();
+        let mut t = Term::new(TermConfig::default(), &alacritty_terminal::term::test::TermSize::new(20, 4), Listener(tx, TitleCell::default(), Reply::default(), ColorsCell::default(), BellCell::default(), clip.clone()));
+        let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
+        // "aGk=" is base64 for "hi".
+        parser.advance(&mut t, b"\x1b]52;c;aGk=\x07");
+        assert_eq!(clip.lock().unwrap().take().as_deref(), Some("hi"));
+        assert!(rx.try_recv().is_ok(), "the reader is woken");
+        // Reading the clipboard ("?") stores nothing and replies nothing.
+        parser.advance(&mut t, b"\x1b]52;c;?\x07");
+        assert!(clip.lock().unwrap().is_none());
     }
 
     #[test]
@@ -2920,6 +3051,38 @@ mod tests {
         t.selection = None;
         restore_selection(&mut t, kept).unwrap();
         assert_eq!(t.selection_to_string().as_deref(), Some("beta\n> prompt"));
+    }
+
+    #[test]
+    fn prompt_marks_survive_scrolling() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::term::test::TermSize;
+        let mut t = Term::new(TermConfig { scrolling_history: 6, ..TermConfig::default() }, &TermSize::new(20, 4), VoidListener);
+        let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
+        let prompt = |cmd: &str| format!("\x1b]8;;qurmark:{cmd}\x1b\\$ \x1b]8;;\x1b\\{cmd}\r\n");
+        // Two prompts back to back (an empty command) stay two marks.
+        parser.advance(&mut t, format!("{}{}out\r\n{}", prompt("1"), prompt("2"), prompt("3")).as_bytes());
+        let first = prompt_lines(&t);
+        assert_eq!(first.len(), 3);
+        // Output scrolls them into the scrollback: they move up with their lines.
+        parser.advance(&mut t, b"a\r\nb\r\n");
+        let moved = prompt_lines(&t);
+        assert_eq!(moved, first.iter().map(|l| l - 2).collect::<Vec<_>>());
+        assert!(moved[0] < 0);
+        // Off the end of the scrollback, a mark is gone.
+        parser.advance(&mut t, b"c\r\nd\r\ne\r\nf\r\n");
+        assert_eq!(prompt_lines(&t).len(), 2);
+    }
+
+    #[test]
+    fn prompt_jump_finds_neighbours() {
+        let marks = [-30, -12, -3, 5];
+        assert_eq!(prompt_jump(&marks, 0, true), Some(-3));
+        assert_eq!(prompt_jump(&marks, -3, true), Some(-12));
+        assert_eq!(prompt_jump(&marks, -30, true), None);
+        assert_eq!(prompt_jump(&marks, -12, false), Some(-3));
+        assert_eq!(prompt_jump(&marks, 0, false), Some(5));
+        assert_eq!(prompt_jump(&marks, 5, false), None);
     }
 
     #[test]

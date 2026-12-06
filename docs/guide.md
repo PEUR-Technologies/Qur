@@ -64,7 +64,7 @@ One window is one project. There's no permanent editor area. The window is for a
 - **Isolated worktrees.** Each task gets a git worktree outside your repo, on branch `qur/<agent>/<task>`. Your checkout stays untouched. You can run several agents at once.
 - **Agent Terminals** (`Cmd+Shift+T`): the interactive `claude` CLI in its own worktree. It gets the sidebar button, heatmap, review and merge like any other task. Other CLI agents work too. Add one in Settings > Agents (**Add agent**, Terminal) or in `agents.toml` with `mode = "terminal"`.
 - **Agents name their own work.** A button shows what the agent says it's doing. For Claude Code, that's its terminal title. To rename it yourself, use Agent > Rename Agent… or double-click.
-- **Terminal comforts:** Find (`Cmd+F`) searches the scrollback and supports regex. `Cmd`-click opens URLs and `file:line` paths.
+- **Terminal comforts:** Find (`Cmd+F`) searches the scrollback and supports regex. `Cmd`-click opens URLs and `file:line` paths. Copies from vim, tmux or ssh (OSC 52) land on the Mac clipboard. Programs can't read the clipboard back. `Cmd+Up` / `Cmd+Down` jump to the previous / next command's prompt in zsh, or in any shell that sends OSC 133 prompt marks.
 - **Structured sessions** run over the [Agent Client Protocol](https://agentclientprotocol.com):
   - You see streaming tool calls, the agent's to-do plan, and a permission bar (Allow once / Allow for this task / Deny). When the agent asks several things at once, the bar shows them one at a time ("1 of 3 requests waiting"). **Allow all 3 once** answers them all "allow once", never "always". Agent > Permission: Allow All Pending does the same.
   - Tool calls in a row fold into one line, like "Read 4 files, ran 2 commands ▸". Click it to see each call. A call that's running, failed or waiting for your permission stays in view.
@@ -73,6 +73,7 @@ One window is one project. There's no permanent editor area. The window is for a
   - You can stop the agent at any time. Messages you send mid-turn are queued. `@` mentions a file and `/` runs agent commands.
   - **Files and images:** paste (`Cmd+V`) files copied in Finder, or drop them on the prompt. They become chips above it. A pasted screenshot or copied image does too. Images go to the agent as images. Images over the 5 MB limit are scaled down, and TIFF and BMP are sent as PNG. Any other file or folder goes as a link the agent reads itself. Click a chip, or a thumbnail or file under a sent message, to see it in the file viewer. Text files open in the code modal. × removes a chip. In the New Agent Task dialog, attached files become mentions.
 - **Plan mode** (Agent > Plan Mode `⌥⌘P`, or "Plan first" in New Agent Task): the agent plans before it edits. Its plan opens in place of the chat with numbered lines. Click a line to comment. Then click **Send Comments** to have it revise, or **Approve** to return to the mode you were in.
+- **Start when usage resets** (a chip in New Agent Task, Claude agents only): near your plan's limit, line a task up for when the session limit resets. Qur reads the reset time from `claude /usage` and shows it on the chip. The task waits in the sidebar ("starts 5:30pm") and starts by itself a minute after the reset, at launch if Qur was closed then. Hover it for **Start now** or ✕ to cancel. If the reset time can't be read, the task isn't queued.
 - **Usage:** the agent's header shows tokens and cost when the adapter reports them ("121.2k tokens · $0.12"). On a subscription, the cost is the adapter's figure.
 - **Idle agents let go of their memory.** Qur stops the processes of a structured agent you haven't looked at once it's idle for 10 minutes. That frees about 220 MB each for Claude. Select the agent or send it a message and the session resumes where it was. Set `[agents] idle_release` in minutes, or 0 for never. Qur never stops agents that are working, waiting for you or holding queued messages. It never stops Agent Terminals.
 - **Chats are kept.** A structured agent's chat survives a restart. Only its last few hundred rows stay in memory. **Show earlier messages** loads the rest from disk.
@@ -104,6 +105,7 @@ One window is one project. There's no permanent editor area. The window is for a
   - Agent Terminals get turns too. Each busy-then-quiet stretch that changes files counts as one. Their Changes tab lists them. Rewind waits until the agent is quiet. Then it types a one-line note into the agent's input line but doesn't send it.
 - **Second opinion** (structured agents): Agent > **Review Agent's Work…** starts a reviewer on the task. When the agent has a plan, the item is **Review Agent's Plan…**.
   - Pick who reviews with Up/Down or a click. It can be another agent from your roster, such as Codex reviewing a Claude task or the reverse. It can also be another model of the same agent. The default is the other account when it's installed and signed in. Otherwise it's another model. An optional line tells the reviewer what to look at.
+  - Pick its role with Tab or a click: **Second opinion** (the general review, the default), **Bug check** (correctness, edge cases, broken callers, error handling), **Security check** (injection, secrets, auth, untrusted input, risky dependencies) or **Simplify** (dead code, duplication, what can be deleted). Add your own in `config.toml` as `[[review.roles]]` with a `name` and a `prompt`. A named role shows in the reviewer's name, such as `↳ Security check · codex`.
   - The reviewer is a second session in the same worktree. It gets the task's diff and a summary of its chat, both capped in size. It answers with findings, each with a **Criticality N/10**.
   - It shows as `↳ review · codex` under the agent in the sidebar. Click it to watch it in the chat panel.
   - It's **read-only by Qur's rule, not by an OS sandbox**. Qur denies every edit or command it asks to run. There's no permission bar, and the chat says what was denied. Qur starts it in its plan or read-only mode.
@@ -122,6 +124,7 @@ One window is one project. There's no permanent editor area. The window is for a
 - **Project search** (`Cmd+Shift+F`) searches the tree you're looking at, either an agent's worktree or your checkout. It takes about 50 ms for 5,000 files. It has case, whole-word and regex options and Replace All.
 - **Alerts:** when an agent finishes, errors or needs approval while you're elsewhere, you get a notification, a Dock badge and a soft chime. Click the notification to jump to the agent. You can turn each one off in `config.toml` (`[alerts]`).
 - **Crash reports** stay on your Mac in `~/Library/Logs/Qur/crash-*.txt`. Qur keeps the newest 10. After a crash, the next launch offers View Report, Report a Problem or Dismiss. Report a Problem opens the issue page. Nothing is uploaded.
+- **Top bar buttons**, beside the traffic lights. **Usage** shows your Claude plan's session use, its reset time and the week's use (from `claude /usage`, every 5 minutes, no tokens spent). **Keep awake** stops the display from sleeping while Qur is open (`caffeinate -d`). Each lights up while on. View > Show Keep Awake in Top Bar hides that one.
 - **Memory:** About and `qur doctor` show what Qur, its agents and terminals use. They also show how much disk the worktrees take.
 
 ### Editor and looks
@@ -139,6 +142,7 @@ One window is one project. There's no permanent editor area. The window is for a
   - Files: open config.toml, keymap.toml and agents.toml.
 
   Changes apply and save as you make them. Esc closes the screen. It also opens by itself on first launch.
+- Split and tiled terminal panes have rounded corners. Terminal > Rounded Corners turns them off, or set `[terminal] rounded` and `radius` (0 to 16) in `config.toml`.
 - Qur has 17 built-in themes plus Auto, which follows macOS. You can set a theme per project, and window transparency with blur. Every theme passes a contrast test.
 - Every command is in the macOS menu bar and the command palette (`Cmd+Shift+P`). There are no toolbars. The one settings screen is Qur > Settings…. Its settings are also menu commands (View > Appearance, Edit > Vim Mode).
 
@@ -172,7 +176,7 @@ Everything lives in `~/Library/Application Support/Qur/`. Qur never writes into 
 | `projects/<id>.tasks.toml` | Tasks, so they survive restarts and resume their sessions. |
 | `worktrees/<id>/<task>/` | The task worktrees. |
 
-In your repo, an optional **`.worktreeinclude`** file lists one path per line, for example `.env`, `node_modules` or `apps/*/.env`. A leading `/` means the repo root, as in `.gitignore`. Qur copies those paths into each new worktree with APFS copy-on-write. The copy is instant and takes no extra disk. Qur leaves alone any files the worktree already has.
+In your repo, an optional **`.worktreeinclude`** file uses `.gitignore` syntax, for example `.env*`, `!.env.example`, `apps/*/.env` or `node_modules/`. Qur copies the git-ignored files it matches into each new worktree with APFS copy-on-write, so the copy is instant and takes no extra disk. Without the file, Qur copies `.env` and `.env.*` files, except `.env.example`. Qur never copies tracked files, links that point outside the repo, or anything inside a `node_modules` folder you didn't list, and it leaves alone files the worktree already has. The `[worktree] setup` command (say `pnpm i` or `uv sync`) then runs in the new worktree, with its output shown in the agent's chat or terminal. If it fails, you see the error and the agent starts anyway.
 
 ### Keymap
 

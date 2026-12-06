@@ -25,7 +25,7 @@ Qur opens a window without a project when it has none to show: launched (from Fi
 A folder that isn't a git repository opens as a project without git: Source Control, its Git items and Merge Conflicts are disabled. Its first Agent Terminal works in the folder itself; New Agent Task… and further Agent Terminals need a worktree, so they first offer **Initialize Git** (`git init` and a first commit of the folder's files, minus anything `.gitignore`d).
 
 ## File
-- New Agent Task… `Cmd+Shift+N` (in the empty window: asks for the folder first)
+- New Agent Task… `Cmd+Shift+N` (in the empty window: asks for the folder first). Its **Start when usage resets** chip (Claude agents) queues the task for the plan's session reset; a waiting task's sidebar row has Start now and ✕ (cancel) on hover.
 - New Terminal `Cmd+T`
 - New Agent Terminal `Cmd+Shift+T` (in the empty window: asks for the folder first)
 - New Window `Cmd+N` (the empty window; an idle one is brought forward)
@@ -128,7 +128,7 @@ A folder that isn't a git repository opens as a project without git: Source Cont
 - Review Changes `Cmd+4` · Merge into My Branch · Keep Working · Discard Task…
 - Push and Open Pull Request… (asks first; commits the task's uncommitted work as "qur: <title>" like Merge, runs your own `git push -u <remote> <task branch>` (the remote of your current branch, else `origin`), then `gh pr create` into your branch; without `gh` or its login, GitHub's compare page opens in the browser, and other hosts just get the push. The PR's address is kept on the task and shown in the Changes view; a second run pushes new work to the same PR. Remote branches are never deleted, also on Discard) · Open Pull Request (once the task has one). Also in the agent's right-click menu, and as a button next to Merge in the Changes view.
 - Show Last Turn's Changes · Rewind Last Turn… (structured agents with a turn that changed files; disabled otherwise, and for Agent Terminals)
-- Review Agent's Work… · Review Agent's Plan… (a read-only second opinion from another agent or model; Plan only when the agent has a plan) · Send Review Findings to Agent (once its reviewer has findings). Disabled otherwise, and for Agent Terminals. Also in the agent's right-click menu.
+- Review Agent's Work… · Review Agent's Plan… (a read-only second opinion from another agent or model, as a general review or a Bug check, Security check or Simplify role; Plan only when the agent has a plan) · Send Review Findings to Agent (once its reviewer has findings). Disabled otherwise, and for Agent Terminals. Also in the agent's right-click menu.
 - Run Checks Now (the project's `[checks] command`, decision 29)
 - Run Project in Worktree (the project's `[run] command`, decision 29)
 - Merge Conflicts ▸ Next Conflict · Previous Conflict · Accept Ours · Accept Theirs · Accept Both · Finish Merge · Abort Merge (enabled only during a merge)

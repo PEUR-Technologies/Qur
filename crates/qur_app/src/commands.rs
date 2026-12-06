@@ -25,8 +25,8 @@ pub mod qur {
             FocusPrompt, FocusInput, StopAgent, TakeOver, NextAgent, PrevAgent, ReviewChanges, Merge,
             KeepWorking, DiscardTask, OpenWorktreeInTerminal, RevealWorktree, KeyboardShortcuts,
             RunDoctor, ShowLogs, ReportProblem, ExpandSelection, ShrinkSelection,
-            RunChecks, RunProject, RenameAgent, AccentColor, ChooseLayout, GitStageAll, GitUnstageAll, GitCommit, NextConflict, PrevConflict, AcceptOurs, AcceptTheirs, AcceptBoth, FinishMerge, AbortMerge, Caffeinate, ShowKeepAwake, SwitchSession, ZenMode,
-            Gaps, ToggleGaps, AutoHideSidebar, SidebarOnRight, SecureKeyboardEntry, TerminalBell,
+            RunChecks, RunProject, RenameAgent, AccentColor, ChooseLayout, GitStageAll, GitUnstageAll, GitCommit, NextConflict, PrevConflict, AcceptOurs, AcceptTheirs, AcceptBoth, FinishMerge, AbortMerge, Caffeinate, ShowKeepAwake, PlanUsage, SwitchSession, ZenMode,
+            Gaps, ToggleGaps, AutoHideSidebar, SidebarOnRight, SecureKeyboardEntry, TerminalBell, TerminalRounded,
             ShowLastTurn, RewindLastTurn, ReviewWork, ReviewPlan, SendReviewFindings,
             PlanMode, CommentOnPlan, ApprovePlan, SendPlanComments,
             PushPullRequest, OpenPullRequest,
@@ -86,7 +86,7 @@ pub mod agent {
 }
 
 pub mod terminal {
-    gpui::actions!(terminal, [Clear, ZoomIn, ZoomOut, ZoomReset, SendLineStart, SendLineEnd, SendKillLine, SendBackTab, Find, SplitRight, SplitDown, Tile, FocusLeft, FocusRight, FocusUp, FocusDown, MovePaneLeft, MovePaneRight, MovePaneUp, MovePaneDown, FullscreenPane, ToggleSplit, ResizePaneLeft, ResizePaneRight, ResizePaneUp, ResizePaneDown]);
+    gpui::actions!(terminal, [Clear, ZoomIn, ZoomOut, ZoomReset, SendLineStart, SendLineEnd, SendKillLine, SendBackTab, PrevPrompt, NextPrompt, Find, SplitRight, SplitDown, Tile, FocusLeft, FocusRight, FocusUp, FocusDown, MovePaneLeft, MovePaneRight, MovePaneUp, MovePaneDown, FullscreenPane, ToggleSplit, ResizePaneLeft, ResizePaneRight, ResizePaneUp, ResizePaneDown]);
 }
 
 /// The Browser view's keys (while it, or the page in it, has focus).
@@ -322,7 +322,8 @@ pub static COMMANDS: &[Cmd] = &[
     cmd!(qur::CloseTerminal, "Terminal", "Close Terminal or Agent", "cmd-w", Some("Terminal || AgentView"), R),
     cmd!(qur::ToggleTerminal, "View", "Go to Terminal", "ctrl-`", W, R),
     cmd!(qur::Caffeinate, "View", "Keep Mac Awake (caffeinate)", "", W, R),
-    cmd!(qur::ShowKeepAwake, "View", "Show Keep Awake in Sidebar", "", W, R),
+    cmd!(qur::ShowKeepAwake, "View", "Show Keep Awake in Top Bar", "", W, R),
+    cmd!(qur::PlanUsage, "View", "Show Claude Plan Usage", "", W, R),
     cmd!(qur::ZenMode, "View", "Zen Mode", "ctrl-cmd-z", W, R),
     cmd!(qur::ToggleGaps, "View", "Toggle Gaps", "", W, R),
     cmd!(terminal::Clear, "Terminal", "Clear", "cmd-k", T, R),
@@ -331,6 +332,7 @@ pub static COMMANDS: &[Cmd] = &[
     cmd!(terminal::ZoomReset, "Terminal", "Reset This Terminal's Text Size", "cmd-0", T, R),
     cmd!(qur::SecureKeyboardEntry, "Terminal", "Secure Keyboard Entry", "", W, R),
     cmd!(qur::TerminalBell, "Terminal", "Bell", "", W, R),
+    cmd!(qur::TerminalRounded, "Terminal", "Rounded Corners", "", W, R),
     cmd!(terminal::Find, "Terminal", "Find in Terminal", "cmd-f", T, R),
     cmd!(terminal::Tile, "Terminal", "New Tiled Terminal (Grid)", "cmd-enter", W, R),
     cmd!(terminal::SplitRight, "Terminal", "Split (Dwindle)", "", T, R),
@@ -355,6 +357,8 @@ pub static COMMANDS: &[Cmd] = &[
     cmd!(terminal::SendLineEnd, "Terminal", "Line End", "cmd-right", T, R),
     cmd!(terminal::SendKillLine, "Terminal", "Kill Line", "cmd-backspace", T, R),
     cmd!(terminal::SendBackTab, "Terminal", "Back Tab (Claude Code: cycle mode)", "shift-tab", T, R),
+    cmd!(terminal::PrevPrompt, "Terminal", "Previous Command", "cmd-up", T, R),
+    cmd!(terminal::NextPrompt, "Terminal", "Next Command", "cmd-down", T, R),
     // Panels
     cmd!(qur::GitPanel, "View", "Source Control", "ctrl-shift-g", NT, R),
     cmd!(qur::GitStageAll, "Git", "Stage All Changes", "", W, R),
@@ -703,6 +707,8 @@ pub struct MenuState {
     pub plan: PlanState,
     pub vim: bool,
     pub keep_awake: bool,
+    /// `[ui] plan_usage`.
+    pub plan_usage: bool,
     pub zen: bool,
     /// Window gaps are on (`[ui] gaps`).
     pub gaps: bool,
@@ -710,6 +716,8 @@ pub struct MenuState {
     pub secure_input: bool,
     /// `[terminal] bell`.
     pub bell: bool,
+    /// `[terminal] rounded`.
+    pub rounded_terminals: bool,
     /// `keymap_generation()`: new shortcuts rebuild the menus.
     pub keymap: u64,
 }
@@ -847,6 +855,7 @@ pub fn menus(s: &MenuState) -> Vec<Menu> {
             item(qur::ToggleTerminal),
             item(qur::Caffeinate),
             item(qur::ShowKeepAwake).checked(s.keep_awake),
+            item(qur::PlanUsage).checked(s.plan_usage),
             item(qur::GitPanel),
             M::submenu(Menu::new("Git").items([item(qur::GitStageAll), item(qur::GitUnstageAll), item(qur::GitCommit)])),
             item(qur::SearchPanel),
@@ -981,6 +990,7 @@ pub fn menus(s: &MenuState) -> Vec<Menu> {
             item(terminal::ZoomReset),
             item(qur::SecureKeyboardEntry).checked(s.secure_input),
             item(qur::TerminalBell).checked(s.bell),
+            item(qur::TerminalRounded).checked(s.rounded_terminals),
             item(qur::CloseTerminal),
         ]),
         Menu::new("Window").items([item(qur::Minimize), item(qur::Zoom)]),

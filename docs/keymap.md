@@ -123,7 +123,8 @@ A file in an agent's worktree (the modal says "in <task>") shows the agent's cha
 | `Cmd+Enter` | New Tiled Terminal: a shell tiled into the terminal on screen, splitting the focused pane along its longer side (like i3/Hyprland); with no terminal shown, a new one. Insert Line Below in the editor | S |
 | `` Ctrl+` `` | Toggle terminal / focus it | S |
 | `Cmd+K` (terminal focused) | Clear terminal | S |
-| `Cmd+C` / `Cmd+V` (terminal focused) | Copy selection / paste (Ctrl+C still sends SIGINT) | S |
+| `Cmd+C` / `Cmd+V` (terminal focused) | Copy selection / paste (Ctrl+C still sends SIGINT). Yanks from vim, tmux or ssh (OSC 52) reach the clipboard too | S |
+| `Cmd+Up` / `Cmd+Down` (terminal focused) | Previous / next command: scroll its prompt to the top (zsh, or any shell sending OSC 133 marks) | ✅ |
 | `Ctrl+Tab`-style `Cmd+Shift+[` / `Cmd+Shift+]` | Previous / next terminal | S |
 | `Opt+Left/Right` | Word jump (sends `ESC b` / `ESC f`) | S |
 | `Cmd+Left/Right` | Line start/end (sends `Ctrl+A` / `Ctrl+E`) | S |
@@ -157,6 +158,7 @@ A file in an agent's worktree (the modal says "in <task>") shows the agent's cha
 | `Cmd+Z` / `Shift+Cmd+Z` (prompt, text fields) | Undo / redo in the prompt and the one-line fields (find, replace, go to line, pickers, address bar); typing groups into one step until a pause or a caret move | ✅ |
 | `Shift+Tab` (chat agent) | Next mode (Default / Accept Edits / Plan…), from the agent's session settings; click the Mode or Model chip above the prompt to choose | ✅ |
 | `Cmd+Opt+P` | Plan Mode: the selected chat agent into its plan (read-only) mode, or back to the mode it was in; in the New Agent Task dialog, Plan first (the task's first message goes in plan mode). When the agent proposes a plan it opens in place of the chat: click a line to comment, then **Send comments** (it keeps planning) or **Approve** (it starts, back in its earlier mode). Agent menu: Comment on Plan…, Approve Plan, Send Plan Comments (no default keys) | ✅ |
+| `Up/Down` / `Tab` (Review Agent's Work… picker) | Pick the reviewer / pick its role (Second opinion, Bug check, Security check, Simplify, or your own) | ✅ |
 | Agent menu | Discard Task…, Reveal Worktree in Finder, Open Task Worktree in Terminal | M2 ✅ |
 | `Cmd+K Cmd+L` | Cycle peek layout | M3 ✅ |
 | `Cmd+1..4` | Live / To-do / Chat / Changes (layout B) | M3 ✅ |

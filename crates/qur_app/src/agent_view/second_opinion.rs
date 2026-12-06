@@ -65,10 +65,14 @@ impl AgentTask {
 
     /// Review Agent's Work… / Plan…: start a reviewer (replacing an earlier
     /// one) and send it the task's diff, chat (and plan) once its session is open.
-    pub fn start_review(&mut self, def: AgentDef, model: Option<(String, String)>, subject: Subject, instruction: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// `role`: (name, focus) from `review::roles`; an empty focus is the general review.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_review(&mut self, def: AgentDef, model: Option<(String, String)>, subject: Subject, role: (String, String), instruction: String, window: &mut Window, cx: &mut Context<Self>) {
         self.close_review(cx);
         let (model, model_name) = model.unzip();
-        let link = ReviewLink { agent: def.id.clone(), model, model_name, subject: subject.as_str().into(), session_id: None, created: qur_agents::now_secs() };
+        let (role, focus) = role;
+        let role = (!focus.is_empty()).then_some(role);
+        let link = ReviewLink { agent: def.id.clone(), model, model_name, subject: subject.as_str().into(), role: role.clone(), session_id: None, created: qur_agents::now_secs() };
         self.record.review = Some(link.clone());
         let r = self.attach_reviewer(&link, def, window, cx);
         let thread = review::serialize_thread(&self.thread_entries(), review::THREAD_CAP);
@@ -93,11 +97,14 @@ impl AgentTask {
                 }
                 Err(e) => (format!("(Qur couldn't compute the diff: {e})"), "no diff".to_string()),
             };
-            let prompt = review::review_prompt(subject, &thread, &base, &diff, plan.as_deref(), &instruction);
+            let prompt = review::review_prompt(subject, &thread, &base, &diff, plan.as_deref(), &focus, &instruction);
             let mut text = match subject {
                 Subject::Work => "Review the agent's work.".to_string(),
                 Subject::Plan => "Review the agent's plan.".to_string(),
             };
+            if let Some(role) = &role {
+                text = format!("{role}: {text}");
+            }
             if !instruction.trim().is_empty() {
                 text = format!("{text} {}", instruction.trim());
             }
@@ -112,11 +119,16 @@ impl AgentTask {
     /// which stays stopped until you send it something).
     pub fn attach_reviewer(&mut self, link: &ReviewLink, def: AgentDef, window: &mut Window, cx: &mut Context<Self>) -> Entity<AgentTask> {
         let short = review::short_name(&def, link.model_name.as_deref());
+        // Named roles show in the sidebar and the handoff: "Security check · codex".
+        let short = match &link.role {
+            Some(r) => format!("{r} · {short}"),
+            None => short,
+        };
         let role = ReviewRole { subject: Subject::parse(&link.subject), model: link.model.clone(), short: short.clone() };
         let mut record = self.record.clone();
         record.id = format!("{}~review", self.record.id);
         record.agent = def.id.clone();
-        record.title = format!("review · {short}");
+        record.title = if link.role.is_some() { short.clone() } else { format!("review · {short}") };
         record.renamed = true;
         record.session_id = link.session_id.clone();
         record.queued.clear();
