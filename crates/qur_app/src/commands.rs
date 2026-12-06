@@ -86,7 +86,7 @@ pub mod agent {
 }
 
 pub mod terminal {
-    gpui::actions!(terminal, [Clear, ZoomIn, ZoomOut, ZoomReset, SendLineStart, SendLineEnd, SendKillLine, SendBackTab, Find, SplitRight, SplitDown, Tile, FocusLeft, FocusRight, FocusUp, FocusDown, MovePaneLeft, MovePaneRight, MovePaneUp, MovePaneDown, FullscreenPane, ToggleSplit, ResizePaneLeft, ResizePaneRight, ResizePaneUp, ResizePaneDown]);
+    gpui::actions!(terminal, [Clear, ZoomIn, ZoomOut, ZoomReset, SendLineStart, SendLineEnd, SendKillLine, SendBackTab, PrevPrompt, NextPrompt, Find, SplitRight, SplitDown, Tile, FocusLeft, FocusRight, FocusUp, FocusDown, MovePaneLeft, MovePaneRight, MovePaneUp, MovePaneDown, FullscreenPane, ToggleSplit, ResizePaneLeft, ResizePaneRight, ResizePaneUp, ResizePaneDown]);
 }
 
 /// The Browser view's keys (while it, or the page in it, has focus).
@@ -355,6 +355,8 @@ pub static COMMANDS: &[Cmd] = &[
     cmd!(terminal::SendLineEnd, "Terminal", "Line End", "cmd-right", T, R),
     cmd!(terminal::SendKillLine, "Terminal", "Kill Line", "cmd-backspace", T, R),
     cmd!(terminal::SendBackTab, "Terminal", "Back Tab (Claude Code: cycle mode)", "shift-tab", T, R),
+    cmd!(terminal::PrevPrompt, "Terminal", "Previous Command", "cmd-up", T, R),
+    cmd!(terminal::NextPrompt, "Terminal", "Next Command", "cmd-down", T, R),
     // Panels
     cmd!(qur::GitPanel, "View", "Source Control", "ctrl-shift-g", NT, R),
     cmd!(qur::GitStageAll, "Git", "Stage All Changes", "", W, R),

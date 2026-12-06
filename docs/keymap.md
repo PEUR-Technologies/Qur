@@ -124,6 +124,7 @@ A file in an agent's worktree (the modal says "in <task>") shows the agent's cha
 | `` Ctrl+` `` | Toggle terminal / focus it | S |
 | `Cmd+K` (terminal focused) | Clear terminal | S |
 | `Cmd+C` / `Cmd+V` (terminal focused) | Copy selection / paste (Ctrl+C still sends SIGINT) | S |
+| `Cmd+Up` / `Cmd+Down` (terminal focused) | Previous / next command: scroll its prompt to the top (zsh, or any shell sending OSC 133 marks) | ✅ |
 | `Ctrl+Tab`-style `Cmd+Shift+[` / `Cmd+Shift+]` | Previous / next terminal | S |
 | `Opt+Left/Right` | Word jump (sends `ESC b` / `ESC f`) | S |
 | `Cmd+Left/Right` | Line start/end (sends `Ctrl+A` / `Ctrl+E`) | S |

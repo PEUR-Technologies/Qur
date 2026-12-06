@@ -110,6 +110,8 @@ impl OnResize for ImgPty {
 }
 
 const START: &[u8] = b"\x1b]1337;File=";
+/// OSC 133 prompt marks, read like an image's escape (see `mark`).
+const MARK: &[u8] = b"\x1b]133;";
 /// Bigger images are dropped (base64 text, about 48 MB of image).
 const MAX: usize = 64 << 20;
 
@@ -162,10 +164,13 @@ impl Scan {
             State::Text => self.out.push_back(b),
             State::Start => {
                 self.held.push(b);
-                if self.held.len() == START.len() && self.held == START {
+                if self.held == START {
                     self.held.clear();
                     self.state = State::Body;
-                } else if !START.starts_with(&self.held) {
+                } else if self.held == MARK {
+                    // Kept in `held`: the body's prefix tells it from an image.
+                    self.state = State::Body;
+                } else if !START.starts_with(&self.held) && !MARK.starts_with(&self.held) {
                     // Not ours: pass it on, and look at this byte again (it may start one).
                     self.held.pop();
                     self.out.extend(self.held.drain(..));
@@ -176,7 +181,9 @@ impl Scan {
             State::Body | State::BodyEsc if b == 0x07 || (matches!(self.state, State::BodyEsc) && b == b'\\') => {
                 let body = std::mem::take(&mut self.held);
                 self.state = State::Text;
-                if let Some(cells) = place(&body, geo) {
+                if let Some(m) = body.strip_prefix(MARK) {
+                    self.out.extend(mark(m));
+                } else if let Some(cells) = place(&body, geo) {
                     self.out.extend(cells);
                 }
             }
@@ -194,6 +201,25 @@ impl Scan {
             }
         }
     }
+}
+
+static MARKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// OSC 133: `A` (prompt start) opens an OSC 8 link `qurmark:<n>` on the
+/// prompt's cells, so the mark scrolls, reflows and leaves the scrollback with
+/// them; `B`, `C` and `D` close it. A number per prompt keeps adjacent ones apart.
+fn mark(body: &[u8]) -> Vec<u8> {
+    if body.first() == Some(&b'A') {
+        let n = MARKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!("\x1b]8;;qurmark:{n}\x1b\\").into_bytes()
+    } else {
+        b"\x1b]8;;\x1b\\".to_vec()
+    }
+}
+
+/// The prompt number in a cell's link, from `mark`.
+pub fn mark_tag(uri: &str) -> Option<u32> {
+    uri.strip_prefix("qurmark:")?.parse().ok()
 }
 
 /// `args:base64` to the bytes that leave room for it: blank rows tagged with the image.
@@ -265,8 +291,18 @@ mod tests {
 
     #[test]
     fn other_escapes_pass_through() {
-        let text = b"a\x1b]0;title\x07b\x1b[1mc\x1b]133;A\x1b\\";
+        let text = b"a\x1b]0;title\x07b\x1b[1mc\x1b]13;x\x1b\\";
         assert_eq!(scan(text), text);
+    }
+
+    #[test]
+    fn prompt_marks_become_links() {
+        let out = String::from_utf8(scan(b"\x1b]133;D;1\x07\x1b]133;A\x1b\\$ \x1b]133;B\x07ls")).unwrap();
+        let (head, rest) = out.split_once("\x1b]8;;qurmark:").unwrap();
+        assert_eq!(head, "\x1b]8;;\x1b\\");
+        let (n, rest) = rest.split_once('\x1b').unwrap();
+        assert_eq!(mark_tag(&format!("qurmark:{n}")), n.parse().ok());
+        assert_eq!(rest, "\\$ \x1b]8;;\x1b\\ls");
     }
 
     #[test]

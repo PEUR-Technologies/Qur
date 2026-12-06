@@ -64,7 +64,7 @@ One window is one project. There's no permanent editor area. The window is for a
 - **Isolated worktrees.** Each task gets a git worktree outside your repo, on branch `qur/<agent>/<task>`. Your checkout stays untouched. You can run several agents at once.
 - **Agent Terminals** (`Cmd+Shift+T`): the interactive `claude` CLI in its own worktree. It gets the sidebar button, heatmap, review and merge like any other task. Other CLI agents work too. Add one in Settings > Agents (**Add agent**, Terminal) or in `agents.toml` with `mode = "terminal"`.
 - **Agents name their own work.** A button shows what the agent says it's doing. For Claude Code, that's its terminal title. To rename it yourself, use Agent > Rename Agent… or double-click.
-- **Terminal comforts:** Find (`Cmd+F`) searches the scrollback and supports regex. `Cmd`-click opens URLs and `file:line` paths.
+- **Terminal comforts:** Find (`Cmd+F`) searches the scrollback and supports regex. `Cmd`-click opens URLs and `file:line` paths. `Cmd+Up` / `Cmd+Down` jump to the previous / next command's prompt in zsh, or in any shell that sends OSC 133 prompt marks.
 - **Structured sessions** run over the [Agent Client Protocol](https://agentclientprotocol.com):
   - You see streaming tool calls, the agent's to-do plan, and a permission bar (Allow once / Allow for this task / Deny). When the agent asks several things at once, the bar shows them one at a time ("1 of 3 requests waiting"). **Allow all 3 once** answers them all "allow once", never "always". Agent > Permission: Allow All Pending does the same.
   - Tool calls in a row fold into one line, like "Read 4 files, ran 2 commands ▸". Click it to see each call. A call that's running, failed or waiting for your permission stays in view.
