@@ -2,9 +2,19 @@
 
 **See what your agents see.** Qur is a native macOS editor for running AI coding agents. Each agent gets its own worktree. The file tree lights up as it works.
 
+```sh
+brew tap peur-technologies/qur
+brew trust peur-technologies/qur
+brew install --cask qur
+```
+
+**29 MB app · 123 ms launch · 72 MB idle · 81 ms from write to glow · 0 network connections.** Measured on a MacBook Air M5.
+
 Rust + GPUI · no Electron · runs locally · uses your Claude Code or Codex login, not an API key · pre-release 0.1, macOS only
 
 ![Live heatmap: files glow as the agent writes them; Live follows the file](docs/images/heatmap-live.png)
+
+<!-- TODO(owner): a real workflow outcome (e.g. agents run and merged in one session) could go here. Only with measured data. -->
 
 ## How it works
 
@@ -31,7 +41,7 @@ Rust + GPUI · no Electron · runs locally · uses your Claude Code or Codex log
 
 ## Light
 
-![25 MB app vs 254 MB and 431 MB; 113 ms launch, 73 MB idle, 81 ms write to glow, no network connections](docs/images/numbers.svg)
+![29 MB app vs 254 MB and 431 MB; 123 ms launch, 72 MB idle, 81 ms write to glow, no network connections](docs/images/numbers.svg)
 
 ## Install
 
