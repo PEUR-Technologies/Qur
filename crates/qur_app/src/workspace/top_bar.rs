@@ -302,19 +302,6 @@ fn usage_readout(text: &str) -> Option<String> {
     Some(out)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::usage_readout;
-
-    #[test]
-    fn reads_usage_text() {
-        let t = "You are currently using your subscription\n\nCurrent session: 9% used · resets Dec 6 at 5:30pm (Asia/Manila)\nCurrent week (all models): 17% used · resets Dec 7 at 4am (Asia/Manila)\n";
-        assert_eq!(usage_readout(t).as_deref(), Some("9% · resets 5:30pm · week 17%"));
-        assert_eq!(usage_readout("Current session: 0% used").as_deref(), Some("0%"));
-        assert_eq!(usage_readout("API key, no plan"), None);
-    }
-}
-
 #[cfg(target_os = "macos")]
 pub(super) fn set_traffic_lights_hidden(window: &Window, hidden: bool) {
     use objc2::msg_send;
@@ -401,3 +388,16 @@ pub(super) fn set_shadow(window: &Window, on: bool) {
 
 #[cfg(not(target_os = "macos"))]
 pub(super) fn set_shadow(_: &Window, _: bool) {}
+
+#[cfg(test)]
+mod tests {
+    use super::usage_readout;
+
+    #[test]
+    fn reads_usage_text() {
+        let t = "You are currently using your subscription\n\nCurrent session: 9% used · resets Dec 6 at 5:30pm (Asia/Manila)\nCurrent week (all models): 17% used · resets Dec 7 at 4am (Asia/Manila)\n";
+        assert_eq!(usage_readout(t).as_deref(), Some("9% · resets 5:30pm · week 17%"));
+        assert_eq!(usage_readout("Current session: 0% used").as_deref(), Some("0%"));
+        assert_eq!(usage_readout("API key, no plan"), None);
+    }
+}
